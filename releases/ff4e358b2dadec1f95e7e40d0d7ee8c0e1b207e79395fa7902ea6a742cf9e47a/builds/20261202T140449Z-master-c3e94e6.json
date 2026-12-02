@@ -1,0 +1,14 @@
+{
+  "schema": "apespace-build-record/v1",
+  "release": "ff4e358b2dadec1f95e7e40d0d7ee8c0e1b207e79395fa7902ea6a742cf9e47a",
+  "files": 732,
+  "image": "ghcr.io/off-grid-apps/apespace-jitsi-meet-webapp@sha256:6b7e26a0f24b6b00a2274abf6b4b018e5ee35bb5f6acd416c3c41f3478fea811",
+  "sbom": "fc4b61de58db3aab1c8755b053564f7a34ecb29973b5674dc315f5b6c29436fd",
+  "source": {
+    "repository": "OFF-GRID-APPS/APESpace-Jitsi-Meet-WebApp",
+    "branch": "master",
+    "commit": "c3e94e6e5f7fa8bfa0ac003d46f7350f0c5851f8"
+  },
+  "builtAt": "2026-12-02T14:04:46.233Z",
+  "run": "https://github.com/OFF-GRID-APPS/APESpace-Jitsi-Meet-WebApp/actions/runs/46897283128"
+}
