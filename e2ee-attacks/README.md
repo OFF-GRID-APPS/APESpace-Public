@@ -183,6 +183,28 @@ In an encrypted meeting, Alice uses every content channel (display name, chat, p
 node checks/content-channels.mjs --url "https://<meeting URL>"
 ```
 
+## End-to-end encrypted chat — `checks/e2ee-chat.mjs`
+
+Alice, Bob and Carol switch end-to-end encryption on and use the chat through the app: a message to everyone, a private message to Bob, a reaction, and (where the deployment has polls) a poll and a vote. The script plays the server on Bob's signalling connection, where it can read, rewrite and invent anything Bob receives. Once the real messages have arrived, it replays Alice's message, moves it and her private message to Carol, changes one character of its ciphertext, and slips in plain messages and a plain reaction under Alice's and Carol's names. Then Dave joins late, and Alice switches encryption off.
+
+| Check | Passes when |
+|---|---|
+| Content arrives (control) | Bob shows the message, the private message, the reaction, the poll and its vote count |
+| Private stays private | Carol has nothing of Alice's message to Bob |
+| Nothing readable on the wire | no WebSocket frame any browser sent or received carries a marker, and no plain reaction is sent |
+| A replay is shown once | Bob still shows Alice's message once |
+| A message can't be moved to another sender | Bob shows nothing as Carol's |
+| Tampering is rejected | no new message appears |
+| A plain message can't be slipped in | Bob shows none of the forged messages or the forged reaction, and his chat says a message wasn't encrypted and was hidden |
+| A late joiner can't read earlier messages | Dave has none of what was sent before he joined, but does show what is sent after |
+| Switching encryption off is announced | everyone's chat says messages are no longer end-to-end encrypted |
+
+```sh
+node checks/e2ee-chat.mjs --url "https://<meeting URL>"
+```
+
+Against a build without encrypted chat, the messages cross the server in clear, a late joiner receives the earlier messages, and the forged messages are shown, so the run reports `INSECURE`.
+
 ## The build fingerprint in the meeting — `checks/build-fingerprint.mjs`
 
 A guest opens Security options and reads "This meeting's code". The check compares the app fingerprint shown with the SHA-256 of the app bundle the server serves, and the library fingerprint with the published one (`extension/config.json`). It then opens the guest's link to the verification page and reads which signed release it reports.
