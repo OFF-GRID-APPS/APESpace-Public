@@ -177,7 +177,7 @@ Against a library without the key vault, the page walk finds the media key (at `
 
 ## What the server can read of each content channel — `checks/content-channels.mjs`
 
-In an encrypted meeting, Alice uses every content channel (display name, chat, private chat, poll, reaction, file sharing), each with a unique marker. A tap in her browser records everything she sends to the servers (WebSocket, data channel, HTTP), and the check reports for each channel whether the marker left readable, on which path, and whether Bob received it. An inventory, not a pass/fail test: only audio, video and screen sharing are end-to-end encrypted.
+In an encrypted meeting, Alice uses every content channel (display name, chat, private chat, poll, a reaction to a chat message, a floating meeting reaction, file sharing), each with a unique marker, through the app as people use it. A tap in her browser records everything she sends to the servers (WebSocket, data channel, HTTP), and the check reports for each channel whether the marker left readable, on which path, and whether Bob received it. An inventory, not a pass/fail test. On a build with encrypted chat, chat, private chat, polls and reactions to chat messages are not found in clear; the display name, floating meeting reactions and shared files are readable by the server they pass through.
 
 ```sh
 node checks/content-channels.mjs --url "https://<meeting URL>"
