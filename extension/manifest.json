@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "APESpace Verify",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Checks that the APESpace meeting you are in runs a signed, published release, and lets you inspect its end-to-end encryption.",
   "permissions": [
     "scripting",
@@ -10,9 +10,7 @@
     "webRequest"
   ],
   "host_permissions": [
-    "https://conference.dev.apespace.apept.net/*",
-    "https://conference.apespace.getape.net/*",
-    "https://conference2.apespace.getape.net/*"
+    "https://conference.apespace.getape.net/*"
   ],
   "optional_host_permissions": [
     "<all_urls>"

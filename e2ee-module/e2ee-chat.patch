@@ -1,0 +1,1830 @@
+diff --git a/JitsiConference.ts b/JitsiConference.ts
+index 7102bc2d..568dc686 100644
+--- a/JitsiConference.ts
++++ b/JitsiConference.ts
+@@ -4326,6 +4326,35 @@ export default class JitsiConference extends Listenable {
+         this._e2eEncryption.setEnabled(enabled);
+     }
+ 
++    /**
++     * Returns whether end-to-end encrypted chat can be sent: E2EE is on and our key is set up.
++     *
++     * @returns {boolean}
++     */
++    public isE2EEChatReady(): boolean {
++        return this.isE2EEEnabled() && Boolean(this._e2eEncryption?.isChatReady());
++    }
++
++    /**
++     * Sends an end-to-end encrypted chat message, private message, reaction or poll event: it is encrypted
++     * in the E2EE key vault and only the envelope goes through the server. The others receive it as
++     * E2EE_CHAT_MESSAGE_RECEIVED. Rejects if E2EE is off or our key isn't set up yet; nothing is sent then.
++     *
++     * @param {Object} content - What to send: t ('msg', 'reaction', 'poll' or 'poll-answer') and its fields.
++     * @param {string} [to] - A participant ID, for a private message.
++     * @returns {Promise<Object>} The message as the others will see it, with its mid, ctr and ts.
++     */
++    public async sendE2EEChatMessage(content: { [field: string]: unknown; t: string; }, to?: string): Promise<any> {
++        if (!this.isE2EEEnabled()) {
++            throw new Error('E2EE is not enabled');
++        }
++        const { envelope, message } = await this._e2eEncryption.encryptChatMessage(content, to);
++
++        this.sendMessage(envelope, to ?? '');
++
++        return message;
++    }
++
+     /**
+      * Sets the key and index for End-to-End encryption.
+      *
+diff --git a/JitsiConferenceEvents.ts b/JitsiConferenceEvents.ts
+index fe277979..4a61e80f 100644
+--- a/JitsiConferenceEvents.ts
++++ b/JitsiConferenceEvents.ts
+@@ -176,6 +176,32 @@ export enum JitsiConferenceEvents {
+      */
+     DTMF_SUPPORT_CHANGED = 'conference.dtmfSupportChanged',
+ 
++    /**
++     * Encrypted chat messages from a participant never arrived: their message counter skipped and the
++     * gap didn't fill. Arguments: the sender's participant ID, how many, and whether they were private.
++     */
++    E2EE_CHAT_MESSAGES_MISSED = 'conference.e2ee.chat.messagesMissed',
++
++    /**
++     * An encrypted chat message (E2EE on) could not be read. Arguments: the sender's participant ID, the
++     * reason: no-key (their key never arrived), signature (not signed by the sender), decrypt (it doesn't
++     * decrypt, or what it holds isn't a message) or malformed.
++     */
++    E2EE_CHAT_MESSAGE_FAILED = 'conference.e2ee.chat.messageFailed',
++
++    /**
++     * An encrypted chat message arrived and was decrypted. Arguments: the sender's participant ID, the
++     * message ({ t: msg, reaction, poll or poll-answer, mid, ctr, ts, and the fields the sender put in }),
++     * and whether it was a private message to us.
++     */
++    E2EE_CHAT_MESSAGE_RECEIVED = 'conference.e2ee.chat.messageReceived',
++
++    /**
++     * Whether we can send encrypted chat changed: true once our media key is set up, false once E2EE is
++     * off. Argument: ready.
++     */
++    E2EE_CHAT_READY_CHANGED = 'conference.e2ee.chat.readyChanged',
++
+     /**
+      * A group verification failed. Arguments: round ID, reason (timeout, participants-changed,
+      * commitment-mismatch, no-participants), the participant IDs concerned.
+diff --git a/modules/e2ee/ChatCrypto.spec.ts b/modules/e2ee/ChatCrypto.spec.ts
+new file mode 100644
+index 00000000..7fb1ba8b
+--- /dev/null
++++ b/modules/e2ee/ChatCrypto.spec.ts
+@@ -0,0 +1,563 @@
++import base64js from 'base64-js';
++
++import {
++    ChatCrypto,
++    E2EE_CHAT_TYPE,
++    KEY_WAIT_MS,
++    MAX_PLAINTEXT_BYTES,
++    MISSED_WAIT_MS,
++    PAD_BLOCK,
++    RATCHET_WINDOW,
++    pad
++} from './ChatCrypto';
++import { importKey, ratchet } from './crypto-utils';
++
++interface IParty {
++    chat: ChatCrypto;
++    failed: Array<[ string, string ]>;
++    id: string;
++    messages: Array<[ string, string, any ]>;
++    missed: Array<[ string, string, number ]>;
++    ready: boolean[];
++}
++
++/**
++ * A participant, with stand-ins for Olm: a signature is the signer's ID and
++ * the text, and a private message can be opened only by its recipient.
++ *
++ * @param {string} id - The participant ID.
++ * @returns {IParty}
++ */
++function party(id: string): IParty {
++    const p: IParty = {
++        chat: undefined,
++        failed: [],
++        id,
++        messages: [],
++        missed: [],
++        ready: []
++    };
++
++    p.chat = new ChatCrypto({
++        decryptFrom: (from, type, body) => {
++            const sealed = JSON.parse(decodeURIComponent(body));
++
++            if (type !== 1 || sealed.to !== id || sealed.from !== from) {
++                throw new Error('BAD_MESSAGE_MAC');
++            }
++
++            return sealed.text;
++        },
++        encryptFor: (to, text) => {
++            return {
++                body: encodeURIComponent(JSON.stringify({ from: id,
++                    text,
++                    to })),
++                type: 1
++            };
++        },
++        myId: () => id,
++        onFailed: (from, reason) => p.failed.push([ from, reason ]),
++        onMessage: (from, kind, message) => p.messages.push([ from, kind, message ]),
++        onMissed: (from, kind, count) => p.missed.push([ from, kind, count ]),
++        onReadyChanged: ready => p.ready.push(ready),
++        sign: text => `sig:${id}:${text}`,
++        verify: (from, text, signature) => signature === `sig:${from}:${text}`
++    });
++
++    return p;
++}
++
++/**
++ * A random 256-bit key.
++ *
++ * @returns {Uint8Array}
++ */
++function newKey(): Uint8Array {
++    return crypto.getRandomValues(new Uint8Array(32));
++}
++
++/**
++ * Moves a key forward the way the media path does.
++ *
++ * @param {Uint8Array} key - The key.
++ * @param {number} steps - How many times.
++ * @returns {Promise<Uint8Array>}
++ */
++async function ratchetBy(key: Uint8Array, steps: number): Promise<Uint8Array> {
++    let material = key;
++
++    for (let i = 0; i < steps; i++) {
++        material = new Uint8Array(await ratchet(await importKey(material as unknown as ArrayBuffer)));
++    }
++
++    return material;
++}
++
++/**
++ * Lets queued work (held messages released by a key) finish.
++ *
++ * @returns {Promise<void>}
++ */
++function settle(): Promise<void> {
++    return new Promise(resolve => setTimeout(resolve, 50));
++}
++
++describe('E2EE ChatCrypto', () => {
++    let alice: IParty, bob: IParty, carol: IParty;
++    let aliceKey: Uint8Array;
++
++    beforeEach(() => {
++        alice = party('alice');
++        bob = party('bob');
++        carol = party('carol');
++        aliceKey = newKey();
++
++        // Alice's key, as everyone holds it after the Olm key exchange.
++        for (const p of [ alice, bob, carol ]) {
++            p.chat.setKey('alice', aliceKey, 0);
++        }
++    });
++
++    describe('group messages', () => {
++        it('decrypt for everyone who holds the sender\'s key', async () => {
++            const { envelope, message } = await alice.chat.encrypt({ body: 'hello 👋',
++                t: 'msg' });
++
++            expect(envelope.type).toBe(E2EE_CHAT_TYPE);
++            expect(envelope.kind).toBe('group');
++            expect(message.ctr).toBe(1);
++            expect(message.mid).toMatch(/^[0-9a-f-]{36}$/);
++
++            await bob.chat.receive('alice', envelope);
++            await carol.chat.receive('alice', envelope);
++
++            for (const p of [ bob, carol ]) {
++                expect(p.failed).toEqual([]);
++                expect(p.messages.length).toBe(1);
++                expect(p.messages[0][0]).toBe('alice');
++                expect(p.messages[0][1]).toBe('group');
++                expect(p.messages[0][2]).toEqual(message);
++                expect(p.messages[0][2].body).toBe('hello 👋');
++            }
++        });
++
++        it('carry no plain text, and a padded length', async () => {
++            const { envelope } = await alice.chat.encrypt({ body: 'the secret plan',
++                t: 'msg' });
++
++            expect(JSON.stringify(envelope)).not.toContain('secret');
++
++            const length = base64js.toByteArray(envelope.ct).length - 16;
++
++            expect(length % PAD_BLOCK).toBe(0);
++
++            const longer = await alice.chat.encrypt({ body: 'the secret plan!',
++                t: 'msg' });
++
++            expect(base64js.toByteArray(longer.envelope.ct).length).toBe(length + 16);
++        });
++
++        it('can\'t be sent without our key', async () => {
++            await expectAsync(bob.chat.encrypt({ body: 'hi',
++                t: 'msg' })).toBeRejectedWithError('no-key');
++        });
++
++        it('report when we can send', () => {
++            expect(alice.ready).toEqual([ true ]);
++            alice.chat.setKey('alice', false, 1);
++            expect(alice.ready).toEqual([ true, false ]);
++            expect(bob.ready).toEqual([]);
++        });
++
++        it('stop at once when E2EE is switched off, before our key goes', async () => {
++            alice.chat.setEnabled(false);
++            expect(alice.ready).toEqual([ true, false ]);
++            await expectAsync(alice.chat.encrypt({ body: 'hi',
++                t: 'msg' })).toBeRejectedWithError('no-key');
++
++            alice.chat.setEnabled(true);
++            expect(alice.ready).toEqual([ true, false, true ]);
++        });
++
++        it('stop when our key is switched off', async () => {
++            alice.chat.setKey('alice', false, 1);
++
++            await expectAsync(alice.chat.encrypt({ body: 'hi',
++                t: 'msg' })).toBeRejectedWithError('no-key');
++        });
++
++        it('fail if the ciphertext was changed', async () => {
++            const { envelope } = await alice.chat.encrypt({ body: 'hi',
++                t: 'msg' });
++            const ct = base64js.toByteArray(envelope.ct);
++
++            ct[0] ^= 1;
++
++            // Changed without re-signing: the signature fails.
++            await bob.chat.receive('alice', { ...envelope,
++                ct: base64js.fromByteArray(ct) });
++
++            // Changed and re-signed in Alice's name (as only Alice could): the AES-GCM tag fails.
++            const forged = { ...envelope,
++                ct: base64js.fromByteArray(ct),
++                sig: undefined };
++
++            forged.sig = `sig:alice:${[ 'e2ee-chat', 1, 'alice', 'group', 0, forged.iv, forged.ct ].join('|')}`;
++            await bob.chat.receive('alice', forged);
++
++            expect(bob.failed).toEqual([ [ 'alice', 'signature' ], [ 'alice', 'decrypt' ] ]);
++            expect(bob.messages).toEqual([]);
++        });
++
++        it('can\'t be written in someone else\'s name by another key holder', async () => {
++            // Carol holds Alice's key and encrypts with it, but she can only sign as herself.
++            carol.chat.setKey('carol', aliceKey, 0);
++            const { envelope } = await carol.chat.encrypt({ body: 'from "alice"',
++                t: 'msg' });
++
++            await bob.chat.receive('alice', envelope);
++
++            expect(bob.failed).toEqual([ [ 'alice', 'signature' ] ]);
++            expect(bob.messages).toEqual([]);
++        });
++
++        it('can\'t be passed off as another sender\'s', async () => {
++            const carolKey = newKey();
++
++            bob.chat.setKey('carol', carolKey, 0);
++            const { envelope } = await alice.chat.encrypt({ body: 'hi',
++                t: 'msg' });
++
++            await bob.chat.receive('carol', envelope);
++
++            expect(bob.failed).toEqual([ [ 'carol', 'signature' ] ]);
++            expect(bob.messages).toEqual([]);
++        });
++
++        it('are taken once: a replay is dropped', async () => {
++            const { envelope } = await alice.chat.encrypt({ body: 'once',
++                t: 'msg' });
++
++            await bob.chat.receive('alice', envelope);
++            await bob.chat.receive('alice', envelope);
++
++            expect(bob.messages.length).toBe(1);
++            expect(bob.failed).toEqual([]);
++        });
++
++        it('follow the sender\'s key forward when they ratchet it', async () => {
++            const before = await alice.chat.encrypt({ body: 'before',
++                t: 'msg' });
++
++            // Someone joined: Alice moves her key forward twice; Bob still holds the old one.
++            alice.chat.setKey('alice', await ratchetBy(aliceKey, 2), 0);
++            const after = await alice.chat.encrypt({ body: 'after',
++                t: 'msg' });
++            const later = await alice.chat.encrypt({ body: 'later',
++                t: 'msg' });
++
++            await bob.chat.receive('alice', after.envelope);
++            await bob.chat.receive('alice', later.envelope);
++
++            // A message from before the ratchet, delayed, still opens.
++            await bob.chat.receive('alice', before.envelope);
++
++            expect(bob.failed).toEqual([]);
++            expect(bob.messages.map(m => m[2].body)).toEqual([ 'after', 'later', 'before' ]);
++        });
++
++        it(`don't decrypt more than ${RATCHET_WINDOW} ratchets ahead`, async () => {
++            alice.chat.setKey('alice', await ratchetBy(aliceKey, RATCHET_WINDOW + 1), 0);
++            const { envelope } = await alice.chat.encrypt({ body: 'far',
++                t: 'msg' });
++
++            await bob.chat.receive('alice', envelope);
++
++            expect(bob.failed).toEqual([ [ 'alice', 'decrypt' ] ]);
++        });
++
++        it('keep decrypting earlier key indexes after a rotation', async () => {
++            const old = await alice.chat.encrypt({ body: 'old',
++                t: 'msg' });
++            const rotated = newKey();
++
++            alice.chat.setKey('alice', rotated, 1);
++            bob.chat.setKey('alice', rotated, 1);
++            const fresh = await alice.chat.encrypt({ body: 'new',
++                t: 'msg' });
++
++            expect(fresh.envelope.kid).toBe(1);
++
++            await bob.chat.receive('alice', fresh.envelope);
++            await bob.chat.receive('alice', old.envelope);
++
++            expect(bob.failed).toEqual([]);
++            expect(bob.messages.map(m => m[2].body)).toEqual([ 'new', 'old' ]);
++        });
++
++        it('wait for the sender\'s key', async () => {
++            const daveKey = newKey();
++            const dave = party('dave');
++
++            dave.chat.setKey('dave', daveKey, 0);
++            const { envelope } = await dave.chat.encrypt({ body: 'early',
++                t: 'msg' });
++
++            await bob.chat.receive('dave', envelope);
++            expect(bob.messages).toEqual([]);
++
++            bob.chat.setKey('dave', daveKey, 0);
++            await settle();
++
++            expect(bob.failed).toEqual([]);
++            expect(bob.messages.map(m => m[2].body)).toEqual([ 'early' ]);
++        });
++
++        it('are forgotten with a participant who left', async () => {
++            const { envelope } = await alice.chat.encrypt({ body: 'hi',
++                t: 'msg' });
++
++            bob.chat.cleanup('alice');
++            jasmine.clock().install();
++            try {
++                await bob.chat.receive('alice', envelope);
++                jasmine.clock().tick(KEY_WAIT_MS);
++            } finally {
++                jasmine.clock().uninstall();
++            }
++
++            expect(bob.messages).toEqual([]);
++            expect(bob.failed).toEqual([ [ 'alice', 'no-key' ] ]);
++        });
++
++        it('go out in order, with increasing counters', async () => {
++            const sent = await Promise.all([ 1, 2, 3, 4, 5 ].map(n => alice.chat.encrypt({ body: `${n}`,
++                t: 'msg' })));
++
++            expect(sent.map(s => s.message.ctr)).toEqual([ 1, 2, 3, 4, 5 ]);
++            for (const { envelope } of sent) {
++                await bob.chat.receive('alice', envelope);
++            }
++            expect(bob.messages.map(m => m[2].body)).toEqual([ '1', '2', '3', '4', '5' ]);
++        });
++    });
++
++    describe('a sender\'s key that never arrives', () => {
++        beforeEach(() => {
++            jasmine.clock().install();
++            jasmine.clock().mockDate(new Date(2026, 11, 17));
++        });
++
++        afterEach(() => {
++            jasmine.clock().uninstall();
++        });
++
++        it(`is reported after ${KEY_WAIT_MS / 1000} s`, async () => {
++            const dave = party('dave');
++
++            dave.chat.setKey('dave', newKey(), 0);
++            const { envelope } = await dave.chat.encrypt({ body: 'lost',
++                t: 'msg' });
++
++            await bob.chat.receive('dave', envelope);
++            jasmine.clock().tick(KEY_WAIT_MS - 1);
++            expect(bob.failed).toEqual([]);
++            jasmine.clock().tick(1);
++            expect(bob.failed).toEqual([ [ 'dave', 'no-key' ] ]);
++        });
++    });
++
++    describe('missed messages', () => {
++        beforeEach(() => {
++            jasmine.clock().install();
++            jasmine.clock().mockDate(new Date(2026, 11, 17));
++        });
++
++        afterEach(() => {
++            jasmine.clock().uninstall();
++        });
++
++        it('are reported when the counter skips and the gap stays open', async () => {
++            const sent = [];
++
++            for (const n of [ 1, 2, 3, 4 ]) {
++                sent.push((await alice.chat.encrypt({ body: `${n}`,
++                    t: 'msg' })).envelope);
++            }
++
++            await bob.chat.receive('alice', sent[0]);
++            await bob.chat.receive('alice', sent[3]);
++            jasmine.clock().tick(MISSED_WAIT_MS);
++
++            expect(bob.missed).toEqual([ [ 'alice', 'group', 2 ] ]);
++        });
++
++        it('are not reported when the gap fills in time', async () => {
++            const sent = [];
++
++            for (const n of [ 1, 2, 3 ]) {
++                sent.push((await alice.chat.encrypt({ body: `${n}`,
++                    t: 'msg' })).envelope);
++            }
++
++            await bob.chat.receive('alice', sent[0]);
++            await bob.chat.receive('alice', sent[2]);
++            jasmine.clock().tick(MISSED_WAIT_MS - 1000);
++            await bob.chat.receive('alice', sent[1]);
++            jasmine.clock().tick(MISSED_WAIT_MS);
++
++            expect(bob.missed).toEqual([]);
++            expect(bob.messages.map(m => m[2].body)).toEqual([ '1', '3', '2' ]);
++        });
++
++        it('are not reported for what came before we joined', async () => {
++            for (const n of [ 1, 2, 3 ]) {
++                await alice.chat.encrypt({ body: `${n}`,
++                    t: 'msg' });
++            }
++            const { envelope } = await alice.chat.encrypt({ body: '4',
++                t: 'msg' });
++
++            await bob.chat.receive('alice', envelope);
++            jasmine.clock().tick(MISSED_WAIT_MS);
++
++            expect(bob.missed).toEqual([]);
++            expect(bob.messages.length).toBe(1);
++        });
++    });
++
++    describe('private messages', () => {
++        it('reach only their recipient', async () => {
++            const { envelope, message } = await alice.chat.encrypt({ body: 'just for you',
++                t: 'msg' }, 'bob');
++
++            expect(envelope.kind).toBe('private');
++            expect(envelope.sig).toBeUndefined();
++
++            await bob.chat.receive('alice', envelope);
++            await carol.chat.receive('alice', envelope);
++
++            expect(bob.messages).toEqual([ [ 'alice', 'private', message ] ]);
++            expect(carol.messages).toEqual([]);
++            expect(carol.failed).toEqual([ [ 'alice', 'decrypt' ] ]);
++        });
++
++        it('count separately from group messages and per recipient', async () => {
++            await alice.chat.encrypt({ body: 'all',
++                t: 'msg' });
++            const toBob = await alice.chat.encrypt({ body: 'b',
++                t: 'msg' }, 'bob');
++            const toCarol = await alice.chat.encrypt({ body: 'c',
++                t: 'msg' }, 'carol');
++
++            expect(toBob.message.ctr).toBe(1);
++            expect(toCarol.message.ctr).toBe(1);
++        });
++
++        it('need no group key', async () => {
++            const { envelope } = await bob.chat.encrypt({ body: 'hi',
++                t: 'msg' }, 'alice');
++
++            await alice.chat.receive('bob', envelope);
++
++            expect(alice.messages.length).toBe(1);
++        });
++
++        it('are taken once', async () => {
++            const { envelope } = await alice.chat.encrypt({ body: 'once',
++                t: 'msg' }, 'bob');
++
++            await bob.chat.receive('alice', envelope);
++            await bob.chat.receive('alice', envelope);
++
++            expect(bob.messages.length).toBe(1);
++        });
++
++        it('can\'t go to ourselves', async () => {
++            await expectAsync(alice.chat.encrypt({ body: 'me',
++                t: 'msg' }, 'alice')).toBeRejectedWithError('invalid-recipient');
++        });
++    });
++
++    describe('content', () => {
++        it('carries reactions and polls', async () => {
++            const sent = [
++                { emoji: '👍',
++                    t: 'reaction',
++                    target: 'some-mid' },
++                { poll: { answers: [ 'Yes', 'No' ],
++                    id: 'p1',
++                    question: 'Lunch?' },
++                t: 'poll' },
++                { answers: [ true, false ],
++                    pollId: 'p1',
++                    t: 'poll-answer' }
++            ];
++
++            for (const content of sent) {
++                await bob.chat.receive('alice', (await alice.chat.encrypt(content)).envelope);
++            }
++
++            expect(bob.messages.map(m => m[2].t)).toEqual([ 'reaction', 'poll', 'poll-answer' ]);
++            expect(bob.messages[1][2].poll.question).toBe('Lunch?');
++        });
++
++        it('rejects unknown types and oversized messages', async () => {
++            await expectAsync(alice.chat.encrypt({ t: 'file' })).toBeRejectedWithError('invalid-content');
++            await expectAsync(alice.chat.encrypt({ body: 'x'.repeat(MAX_PLAINTEXT_BYTES),
++                t: 'msg' })).toBeRejectedWithError('too-large');
++
++            // A failed send doesn't use up a counter.
++            const { message } = await alice.chat.encrypt({ body: 'ok',
++                t: 'msg' });
++
++            expect(message.ctr).toBe(1);
++        });
++
++        it('sets its own mid, ctr and ts', async () => {
++            const { message } = await alice.chat.encrypt({ body: 'hi',
++                ctr: 99,
++                mid: 'chosen',
++                t: 'msg',
++                ts: 1 });
++
++            expect(message.ctr).toBe(1);
++            expect(message.mid).not.toBe('chosen');
++            expect(message.ts).toBeGreaterThan(1);
++        });
++    });
++
++    describe('what arrives', () => {
++        it('is ignored when it\'s our own, echoed back', async () => {
++            const { envelope } = await alice.chat.encrypt({ body: 'hi',
++                t: 'msg' });
++
++            await alice.chat.receive('alice', envelope);
++
++            expect(alice.messages).toEqual([]);
++            expect(alice.failed).toEqual([]);
++        });
++
++        it('is reported when malformed', async () => {
++            await bob.chat.receive('alice', { body: 'plain',
++                type: E2EE_CHAT_TYPE });
++            await bob.chat.receive('alice', { ct: 'x',
++                kid: 0,
++                kind: 'group',
++                type: E2EE_CHAT_TYPE,
++                v: 2 });
++
++            expect(bob.failed).toEqual([ [ 'alice', 'malformed' ], [ 'alice', 'malformed' ] ]);
++        });
++    });
++
++    describe('pad', () => {
++        it('pads UTF-8 bytes to the block size', () => {
++            expect(new TextEncoder().encode(pad('')).length).toBe(PAD_BLOCK);
++            expect(new TextEncoder().encode(pad('é'.repeat(32))).length).toBe(PAD_BLOCK);
++            expect(new TextEncoder().encode(pad('é'.repeat(33))).length).toBe(2 * PAD_BLOCK);
++            expect(JSON.parse(pad('{"a":1}'))).toEqual({ a: 1 });
++        });
++    });
++});
+diff --git a/modules/e2ee/ChatCrypto.ts b/modules/e2ee/ChatCrypto.ts
+new file mode 100644
+index 00000000..6f104acf
+--- /dev/null
++++ b/modules/e2ee/ChatCrypto.ts
+@@ -0,0 +1,750 @@
++import { getLogger } from '@jitsi/logger';
++import base64js from 'base64-js';
++import { v4 as uuidv4 } from 'uuid';
++
++const logger = getLogger('e2ee:ChatCrypto');
++
++/**
++ * The JITSI_MEET_MUC_TYPE of an encrypted chat envelope.
++ */
++export const E2EE_CHAT_TYPE = 'e2ee-chat';
++
++/**
++ * The envelope format's version.
++ */
++export const E2EE_CHAT_VERSION = 1;
++
++/**
++ * Plain text is padded with spaces to a multiple of this many bytes, so the
++ * ciphertext's length gives away only roughly how long a message is.
++ */
++export const PAD_BLOCK = 64;
++
++/**
++ * How many times a sender's key is moved forward (ratcheted) to decrypt a
++ * message, as the media path does: a sender ratchets their key when someone
++ * joins, and the others follow.
++ */
++export const RATCHET_WINDOW = 8;
++
++/**
++ * How long a group message waits for its sender's key before it's reported as
++ * undecryptable. A key can arrive a moment after the first message under it.
++ */
++export const KEY_WAIT_MS = 10 * 1000;
++
++/**
++ * How long a gap in a sender's message counter may stay open (a message held
++ * for its key, or delayed) before it's reported as missed.
++ */
++export const MISSED_WAIT_MS = 15 * 1000;
++
++/**
++ * The largest plain text accepted, before padding.
++ */
++export const MAX_PLAINTEXT_BYTES = 32 * 1024;
++
++/**
++ * What an encrypted message can carry.
++ */
++export const CHAT_CONTENT_TYPES = [ 'msg', 'poll', 'poll-answer', 'reaction' ];
++
++const AES_GCM_IV_LENGTH = 12;
++const HKDF_INFO = 'APESpace e2ee chat v1';
++const MAX_CIPHERTEXT_LENGTH = 64 * 1024;
++const MAX_HELD_PER_SENDER = 50;
++const MAX_MID_LENGTH = 64;
++const MAX_TRACKED_GAP = 100;
++const RATCHET_SALT = 'JFrameRatchetKey';
++const REPLAY_WINDOW = 1024;
++
++export type ChatKind = 'group' | 'private';
++
++/**
++ * An encrypted message as it travels, in a json-message stanza.
++ */
++export interface IChatEnvelope {
++    ct: string;
++    iv?: string;
++    kid: number;
++    kind: ChatKind;
++    sig?: string;
++    type: string;
++    v: number;
++}
++
++/**
++ * What a sender encrypts: the kind of content (t) and its fields.
++ */
++export interface IChatContent {
++    [field: string]: unknown;
++    t: string;
++}
++
++/**
++ * A decrypted message: the content plus the fields the vault adds when
++ * encrypting it.
++ */
++export interface IChatMessage extends IChatContent {
++    ctr: number;
++    mid: string;
++    ts: number;
++}
++
++/**
++ * What ChatCrypto needs from the Olm account and sessions, and where it
++ * reports what it receives.
++ */
++export interface IChatCryptoHooks {
++    decryptFrom: (from: string, type: number, body: string) => string | undefined;
++    encryptFor: (to: string, plaintext: string) => { body: string; type: number; } | undefined;
++    myId: () => string;
++    onFailed: (from: string, reason: string) => void;
++    onMessage: (from: string, kind: ChatKind, message: IChatMessage) => void;
++    onMissed: (from: string, kind: ChatKind, count: number) => void;
++    onReadyChanged: (ready: boolean) => void;
++    sign: (message: string) => string;
++    verify: (from: string, message: string, signature: string) => boolean;
++}
++
++interface IKeyEntry {
++    current: Uint8Array;
++    previous?: Uint8Array;
++}
++
++interface IHeld {
++    envelope: IChatEnvelope;
++    timer: ReturnType<typeof setTimeout>;
++}
++
++interface IReplayState {
++    highest?: number;
++    mids: Set<string>;
++    missing: Map<number, number>;
++    overflow: number;
++    seen: Set<number>;
++    timer?: ReturnType<typeof setTimeout>;
++}
++
++const encoder = new TextEncoder();
++const decoder = new TextDecoder();
++
++/**
++ * Pads a JSON text with spaces to a multiple of PAD_BLOCK bytes (UTF-8).
++ *
++ * @param {string} json - The text.
++ * @returns {string}
++ */
++export function pad(json: string): string {
++    const length = encoder.encode(json).length;
++
++    return json + ' '.repeat((Math.max(1, Math.ceil(length / PAD_BLOCK)) * PAD_BLOCK) - length);
++}
++
++/**
++ * What a group message's signature covers: everything in the envelope, and
++ * who sent it.
++ *
++ * @param {string} sender - The sender's endpoint ID.
++ * @param {IChatEnvelope} envelope - The envelope.
++ * @returns {string}
++ */
++export function signedText(sender: string, envelope: IChatEnvelope): string {
++    return [ E2EE_CHAT_TYPE, envelope.v, sender, envelope.kind, envelope.kid, envelope.iv, envelope.ct ].join('|');
++}
++
++/**
++ * The associated data a group message's AES-GCM tag covers.
++ *
++ * @param {string} sender - The sender's endpoint ID.
++ * @param {number} kid - The sender's key index.
++ * @returns {Uint8Array}
++ */
++function associatedData(sender: string, kid: number): Uint8Array {
++    return encoder.encode([ E2EE_CHAT_TYPE, E2EE_CHAT_VERSION, sender, 'group', kid ].join('|'));
++}
++
++/**
++ * Derives a sender's chat key from their media key.
++ *
++ * @param {Uint8Array} material - The media key.
++ * @returns {Promise<CryptoKey>}
++ */
++async function chatKey(material: Uint8Array): Promise<CryptoKey> {
++    const base = await crypto.subtle.importKey('raw', material, 'HKDF', false, [ 'deriveKey' ]);
++
++    return crypto.subtle.deriveKey({
++        hash: 'SHA-256',
++        info: encoder.encode(HKDF_INFO),
++        name: 'HKDF',
++        salt: new Uint8Array()
++    }, base, {
++        length: 256,
++        name: 'AES-GCM'
++    }, false, [ 'encrypt', 'decrypt' ]);
++}
++
++/**
++ * Moves a media key one step forward, exactly as the media path does (see
++ * crypto-utils' ratchet), so the result matches the sender's own ratchet.
++ *
++ * @param {Uint8Array} material - The media key.
++ * @returns {Promise<Uint8Array>}
++ */
++async function ratchetKey(material: Uint8Array): Promise<Uint8Array> {
++    const base = await crypto.subtle.importKey('raw', material, 'HKDF', false, [ 'deriveBits' ]);
++    const bits = await crypto.subtle.deriveBits({
++        hash: 'SHA-256',
++        info: new ArrayBuffer(0),
++        name: 'HKDF',
++        salt: encoder.encode(RATCHET_SALT)
++    }, base, 256);
++
++    return new Uint8Array(bits);
++}
++
++/**
++ * Whether an envelope is well formed.
++ *
++ * @param {*} envelope - What arrived.
++ * @returns {boolean}
++ */
++function isEnvelope(envelope: any): envelope is IChatEnvelope {
++    if (!envelope || typeof envelope !== 'object' || envelope.type !== E2EE_CHAT_TYPE
++            || envelope.v !== E2EE_CHAT_VERSION || !Number.isSafeInteger(envelope.kid) || envelope.kid < 0
++            || typeof envelope.ct !== 'string' || !envelope.ct || envelope.ct.length > MAX_CIPHERTEXT_LENGTH) {
++        return false;
++    }
++    if (envelope.kind === 'group') {
++        return typeof envelope.iv === 'string' && typeof envelope.sig === 'string';
++    }
++
++    return envelope.kind === 'private';
++}
++
++/**
++ * Whether decrypted text is a well-formed message.
++ *
++ * @param {*} message - The parsed text.
++ * @returns {boolean}
++ */
++function isMessage(message: any): message is IChatMessage {
++    return Boolean(message) && typeof message === 'object' && !Array.isArray(message)
++        && CHAT_CONTENT_TYPES.includes(message.t)
++        && typeof message.mid === 'string' && message.mid.length > 0 && message.mid.length <= MAX_MID_LENGTH
++        && Number.isSafeInteger(message.ctr) && message.ctr > 0
++        && typeof message.ts === 'number';
++}
++
++/**
++ * Parses decrypted text.
++ *
++ * @param {string} text - The text.
++ * @returns {*} The parsed value, or undefined.
++ */
++function parse(text: string): any {
++    try {
++        return JSON.parse(text);
++    } catch {
++        return undefined;
++    }
++}
++
++/**
++ * End-to-end encryption for chat, private messages, reactions and polls. It
++ * runs in the E2EE key vault, next to the media keys.
++ *
++ * Group messages are encrypted (AES-256-GCM) with a chat key derived (HKDF)
++ * from the sender's media key, so they reach exactly whoever holds that key,
++ * and signed with the sender's Ed25519 identity key, so no other holder of the
++ * key can write in the sender's name. Private messages go over the pairwise
++ * Olm session, which only the two ends can read. Inside, every message
++ * carries a per-sender counter and an ID, so the server can drop or delay
++ * messages but can't replay them unnoticed.
++ */
++export class ChatCrypto {
++    private _enabled = true;
++    private _groupCtr = 0;
++    private _held = new Map<string, IHeld[]>();
++    private _hooks: IChatCryptoHooks;
++    private _keys = new Map<string, Map<number, IKeyEntry>>();
++    private _latest = new Map<string, number>();
++    private _privateCtr = new Map<string, number>();
++    private _ready = false;
++    private _receiving = new Map<string, Promise<void>>();
++    private _replay = new Map<string, IReplayState>();
++    private _sending: Promise<unknown> = Promise.resolve();
++
++    /**
++     * @param {IChatCryptoHooks} hooks - The Olm account and sessions, and the listeners.
++     */
++    constructor(hooks: IChatCryptoHooks) {
++        this._hooks = hooks;
++    }
++
++    /**
++     * Our own current key, or undefined.
++     *
++     * @returns {Object|undefined} { kid, material }.
++     */
++    private _ownKey(): { kid: number; material: Uint8Array; } | undefined {
++        if (!this._enabled) {
++            return undefined;
++        }
++        const myId = this._hooks.myId();
++        const kid = this._latest.get(myId);
++        const entry = kid === undefined ? undefined : this._keys.get(myId)?.get(kid);
++
++        return entry && { kid,
++            material: entry.current };
++    }
++
++    /**
++     * Reports whether we can send, when that changes.
++     *
++     * @returns {void}
++     */
++    private _updateReady(): void {
++        const ready = Boolean(this._ownKey());
++
++        if (ready !== this._ready) {
++            this._ready = ready;
++            this._hooks.onReadyChanged(ready);
++        }
++    }
++
++    /**
++     * Encrypts one message. Called one at a time, so counters go out in order.
++     *
++     * @param {IChatContent} content - The content.
++     * @param {string} [to] - A participant ID, for a private message.
++     * @returns {Promise<Object>} { envelope, message }.
++     */
++    private async _encrypt(content: IChatContent, to?: string): Promise<{ envelope: IChatEnvelope; message: IChatMessage; }> {
++        if (!content || typeof content !== 'object' || !CHAT_CONTENT_TYPES.includes(content.t)) {
++            throw new Error('invalid-content');
++        }
++        const myId = this._hooks.myId();
++        const ctr = (to ? this._privateCtr.get(to) ?? 0 : this._groupCtr) + 1;
++        const message: IChatMessage = {
++            ...content,
++            ctr,
++            mid: uuidv4(),
++            ts: Date.now()
++        };
++        const json = JSON.stringify(message);
++
++        if (encoder.encode(json).length > MAX_PLAINTEXT_BYTES) {
++            throw new Error('too-large');
++        }
++        let envelope: IChatEnvelope;
++
++        if (to) {
++            if (to === myId) {
++                throw new Error('invalid-recipient');
++            }
++            const olm = this._hooks.encryptFor(to, pad(json));
++
++            if (!olm) {
++                throw new Error('no-session');
++            }
++            envelope = {
++                ct: olm.body,
++                kid: olm.type,
++                kind: 'private',
++                type: E2EE_CHAT_TYPE,
++                v: E2EE_CHAT_VERSION
++            };
++            this._privateCtr.set(to, ctr);
++        } else {
++            const own = this._ownKey();
++
++            if (!own) {
++                throw new Error('no-key');
++            }
++            const iv = crypto.getRandomValues(new Uint8Array(AES_GCM_IV_LENGTH));
++            const ct = await crypto.subtle.encrypt({
++                additionalData: associatedData(myId, own.kid),
++                iv,
++                name: 'AES-GCM'
++            }, await chatKey(own.material), encoder.encode(pad(json)));
++
++            envelope = {
++                ct: base64js.fromByteArray(new Uint8Array(ct)),
++                iv: base64js.fromByteArray(iv),
++                kid: own.kid,
++                kind: 'group',
++                type: E2EE_CHAT_TYPE,
++                v: E2EE_CHAT_VERSION
++            };
++            envelope.sig = this._hooks.sign(signedText(myId, envelope));
++            this._groupCtr = ctr;
++        }
++
++        return {
++            envelope,
++            message
++        };
++    }
++
++    /**
++     * Holds a group message until its sender's key arrives.
++     *
++     * @param {string} from - The sender.
++     * @param {IChatEnvelope} envelope - The envelope.
++     * @returns {void}
++     */
++    private _hold(from: string, envelope: IChatEnvelope): void {
++        const held = this._held.get(from) ?? [];
++
++        if (held.length >= MAX_HELD_PER_SENDER) {
++            this._hooks.onFailed(from, 'no-key');
++
++            return;
++        }
++        const entry: IHeld = {
++            envelope,
++            timer: setTimeout(() => {
++                const list = this._held.get(from);
++                const index = list?.indexOf(entry) ?? -1;
++
++                if (index !== -1) {
++                    list.splice(index, 1);
++                    this._hooks.onFailed(from, 'no-key');
++                }
++            }, KEY_WAIT_MS)
++        };
++
++        held.push(entry);
++        this._held.set(from, held);
++    }
++
++    /**
++     * Decrypts a group message with its sender's key, moving the key forward
++     * if the sender has ratcheted it.
++     *
++     * @param {string} from - The sender.
++     * @param {IChatEnvelope} envelope - The envelope.
++     * @param {IKeyEntry} entry - The sender's key at that index.
++     * @returns {Promise<string|undefined>} The text, or undefined.
++     */
++    private async _decryptGroup(from: string, envelope: IChatEnvelope, entry: IKeyEntry): Promise<string | undefined> {
++        let iv: Uint8Array;
++        let ct: Uint8Array;
++
++        try {
++            iv = base64js.toByteArray(envelope.iv);
++            ct = base64js.toByteArray(envelope.ct);
++        } catch {
++            return undefined;
++        }
++        if (iv.length !== AES_GCM_IV_LENGTH) {
++            return undefined;
++        }
++        const attempt = async (material: Uint8Array) => {
++            try {
++                return decoder.decode(await crypto.subtle.decrypt({
++                    additionalData: associatedData(from, envelope.kid),
++                    iv,
++                    name: 'AES-GCM'
++                }, await chatKey(material), ct));
++            } catch {
++                return undefined;
++            }
++        };
++        let material = entry.current;
++
++        for (let step = 0; step <= RATCHET_WINDOW; step++) {
++            if (step > 0) {
++                material = await ratchetKey(material);
++            }
++            const text = await attempt(material);
++
++            if (text !== undefined) {
++                if (step > 0) {
++                    // Follow the sender forward, and keep the key before it for messages still on their way.
++                    entry.previous = entry.current;
++                    entry.current = material;
++                }
++
++                return text;
++            }
++        }
++
++        return entry.previous ? attempt(entry.previous) : undefined;
++    }
++
++    /**
++     * Accepts a message's counter and ID once, and notes gaps in the counter.
++     *
++     * @param {string} from - The sender.
++     * @param {ChatKind} kind - Group or private.
++     * @param {IChatMessage} message - The message.
++     * @returns {boolean} Whether the message is new.
++     */
++    private _accept(from: string, kind: ChatKind, message: IChatMessage): boolean {
++        const key = `${kind}|${from}`;
++        let state = this._replay.get(key);
++
++        if (!state) {
++            state = {
++                mids: new Set(),
++                missing: new Map(),
++                overflow: 0,
++                seen: new Set()
++            };
++            this._replay.set(key, state);
++        }
++        const { ctr, mid } = message;
++
++        if (state.mids.has(mid) || state.seen.has(ctr)
++                || (state.highest !== undefined && ctr <= state.highest - REPLAY_WINDOW)) {
++            return false;
++        }
++        if (state.highest === undefined) {
++            // The first message we see from this sender: whatever came before was before our time.
++            state.highest = ctr;
++        } else if (ctr > state.highest) {
++            const deadline = Date.now() + MISSED_WAIT_MS;
++            const gap = ctr - state.highest - 1;
++
++            for (let missing = state.highest + 1; missing < ctr && missing <= state.highest + MAX_TRACKED_GAP; missing++) {
++                state.missing.set(missing, deadline);
++            }
++            state.overflow += Math.max(0, gap - MAX_TRACKED_GAP);
++            state.highest = ctr;
++            gap > 0 && this._scheduleMissed(from, kind, state);
++        } else {
++            state.missing.delete(ctr);
++        }
++
++        state.seen.add(ctr);
++        state.mids.add(mid);
++        if (state.seen.size > 2 * REPLAY_WINDOW) {
++            for (const seen of state.seen) {
++                seen <= state.highest - REPLAY_WINDOW && state.seen.delete(seen);
++            }
++        }
++        if (state.mids.size > 2 * REPLAY_WINDOW) {
++            state.mids.delete(state.mids.values().next().value);
++        }
++
++        return true;
++    }
++
++    /**
++     * Reports counter gaps that stayed open for MISSED_WAIT_MS.
++     *
++     * @param {string} from - The sender.
++     * @param {ChatKind} kind - Group or private.
++     * @param {IReplayState} state - The sender's state.
++     * @returns {void}
++     */
++    private _scheduleMissed(from: string, kind: ChatKind, state: IReplayState): void {
++        if (state.timer) {
++            return;
++        }
++        const next = Math.min(...state.missing.values(), Date.now() + MISSED_WAIT_MS);
++
++        state.timer = setTimeout(() => {
++            state.timer = undefined;
++            const now = Date.now();
++            let count = state.overflow;
++
++            state.overflow = 0;
++            for (const [ ctr, deadline ] of state.missing) {
++                if (deadline <= now) {
++                    state.missing.delete(ctr);
++                    count++;
++                }
++            }
++            count > 0 && this._hooks.onMissed(from, kind, count);
++            state.missing.size > 0 && this._scheduleMissed(from, kind, state);
++        }, Math.max(0, next - Date.now()));
++    }
++
++    /**
++     * Decrypts, checks and reports one envelope.
++     *
++     * @param {string} from - The sender.
++     * @param {IChatEnvelope} envelope - The envelope.
++     * @returns {Promise<void>}
++     */
++    private async _receive(from: string, envelope: IChatEnvelope): Promise<void> {
++        let text: string | undefined;
++
++        if (envelope.kind === 'group') {
++            const entry = this._keys.get(from)?.get(envelope.kid);
++
++            if (!entry) {
++                this._hold(from, envelope);
++
++                return;
++            }
++            if (!this._hooks.verify(from, signedText(from, envelope), envelope.sig)) {
++                this._hooks.onFailed(from, 'signature');
++
++                return;
++            }
++            text = await this._decryptGroup(from, envelope, entry);
++        } else {
++            try {
++                text = this._hooks.decryptFrom(from, envelope.kid, envelope.ct);
++            } catch {
++                text = undefined;
++            }
++        }
++
++        const message = text === undefined ? undefined : parse(text);
++
++        if (!isMessage(message)) {
++            this._hooks.onFailed(from, 'decrypt');
++
++            return;
++        }
++        if (this._accept(from, envelope.kind, message)) {
++            this._hooks.onMessage(from, envelope.kind, message);
++        } else {
++            logger.warn(`Dropped a replayed chat message from ${from}`);
++        }
++    }
++
++    /**
++     * Whether we hold a key to encrypt group messages with.
++     *
++     * @returns {boolean}
++     */
++    get ready(): boolean {
++        return this._ready;
++    }
++
++    /**
++     * Records a media key: ours or another participant's. False means the
++     * participant stopped encrypting.
++     *
++     * @param {string} id - The participant ID.
++     * @param {Uint8Array|false} key - The key.
++     * @param {number} index - Its index.
++     * @returns {void}
++     */
++    setKey(id: string, key: Uint8Array | false, index: number): void {
++        let ring = this._keys.get(id);
++
++        if (!ring) {
++            ring = new Map();
++            this._keys.set(id, ring);
++        }
++        this._latest.set(id, index);
++        if (key instanceof Uint8Array) {
++            ring.set(index, { current: new Uint8Array(key) });
++        } else {
++            ring.delete(index);
++        }
++        for (const old of [ ...ring.keys() ].filter(i => i <= index - 16)) {
++            ring.delete(old);
++        }
++        this._updateReady();
++
++        const held = this._held.get(id);
++
++        if (held && key instanceof Uint8Array) {
++            for (const entry of held.filter(h => h.envelope.kid === index)) {
++                clearTimeout(entry.timer);
++                held.splice(held.indexOf(entry), 1);
++                this.receive(id, entry.envelope);
++            }
++        }
++    }
++
++    /**
++     * Stops (or allows again) sending group messages. When E2EE is switched
++     * off, our key goes only once the others acknowledge it (or time out):
++     * this stops sending at once.
++     *
++     * @param {boolean} enabled - Whether E2EE is on.
++     * @returns {void}
++     */
++    setEnabled(enabled: boolean): void {
++        this._enabled = enabled;
++        this._updateReady();
++    }
++
++    /**
++     * Forgets a participant who left.
++     *
++     * @param {string} id - The participant ID.
++     * @returns {void}
++     */
++    cleanup(id: string): void {
++        this._keys.delete(id);
++        this._latest.delete(id);
++        this._privateCtr.delete(id);
++        this._receiving.delete(id);
++        for (const entry of this._held.get(id) ?? []) {
++            clearTimeout(entry.timer);
++        }
++        this._held.delete(id);
++        for (const kind of [ 'group', 'private' ]) {
++            const state = this._replay.get(`${kind}|${id}`);
++
++            state?.timer && clearTimeout(state.timer);
++            this._replay.delete(`${kind}|${id}`);
++        }
++        this._updateReady();
++    }
++
++    /**
++     * Forgets everyone (we left the conference).
++     *
++     * @returns {void}
++     */
++    cleanupAll(): void {
++        for (const id of new Set([ ...this._keys.keys(), ...this._held.keys(),
++            ...[ ...this._replay.keys() ].map(key => key.substring(key.indexOf('|') + 1)) ])) {
++            this.cleanup(id);
++        }
++        this._updateReady();
++    }
++
++    /**
++     * Encrypts a message for everyone, or for one participant.
++     *
++     * @param {IChatContent} content - What to send: t (msg, reaction, poll or poll-answer) and its fields.
++     * @param {string} [to] - A participant ID, for a private message.
++     * @returns {Promise<Object>} { envelope, message }: the envelope to send, and the message as the others will see it.
++     */
++    encrypt(content: IChatContent, to?: string): Promise<{ envelope: IChatEnvelope; message: IChatMessage; }> {
++        const result = this._sending.then(() => this._encrypt(content, to));
++
++        this._sending = result.catch(() => undefined);
++
++        return result;
++    }
++
++    /**
++     * Takes an envelope from a participant. What it holds is reported through
++     * onMessage, onFailed or onMissed. Envelopes from one sender are handled
++     * in the order they arrive.
++     *
++     * @param {string} from - The sender.
++     * @param {*} envelope - The envelope.
++     * @returns {Promise<void>} Settles once the envelope is handled (or held for its key).
++     */
++    receive(from: string, envelope: unknown): Promise<void> {
++        if (from === this._hooks.myId()) {
++            return Promise.resolve();
++        }
++        if (!isEnvelope(envelope)) {
++            this._hooks.onFailed(from, 'malformed');
++
++            return Promise.resolve();
++        }
++        const next = (this._receiving.get(from) ?? Promise.resolve())
++            .then(() => this._receive(from, envelope))
++            .catch(error => logger.error('Failed to handle an encrypted chat message', error));
++
++        this._receiving.set(from, next);
++
++        return next;
++    }
++}
+diff --git a/modules/e2ee/E2EEncryption.js b/modules/e2ee/E2EEncryption.js
+index a911a8d7..8cc2b9ae 100644
+--- a/modules/e2ee/E2EEncryption.js
++++ b/modules/e2ee/E2EEncryption.js
+@@ -65,6 +65,30 @@ export class E2EEncryption {
+         await this._keyHandler.setEnabled(enabled);
+     }
+ 
++    /**
++     * Whether encrypted chat can be sent: our media key is set up in the key vault.
++     *
++     * @returns {boolean}
++     */
++    isChatReady() {
++        return Boolean(this._keyHandler.chatReady);
++    }
++
++    /**
++     * Encrypts a chat message in the key vault.
++     *
++     * @param {Object} content - What to send: t (msg, reaction, poll or poll-answer) and its fields.
++     * @param {string} [to] - A participant ID, for a private message.
++     * @returns {Promise<Object>} { envelope, message }.
++     */
++    encryptChatMessage(content, to) {
++        if (!this._keyHandler.encryptChatMessage) {
++            return Promise.reject(new Error('not-supported'));
++        }
++
++        return this._keyHandler.encryptChatMessage(content, to);
++    }
++
+     /**
+      * Sets the key and index for End-to-End encryption.
+      *
+diff --git a/modules/e2ee/OlmAdapter.js b/modules/e2ee/OlmAdapter.js
+index 5d8d084b..49791777 100644
+--- a/modules/e2ee/OlmAdapter.js
++++ b/modules/e2ee/OlmAdapter.js
+@@ -257,6 +257,75 @@ export class OlmAdapter extends Listenable {
+         }, participantId);
+     }
+ 
++    /**
++     * Signs an encrypted chat message with our Ed25519 identity key.
++     *
++     * @param {string} text - What the signature covers.
++     * @returns {string|undefined} The signature, or undefined before Olm is ready.
++     */
++    signChatMessage(text) {
++        return this._olmAccount?.sign(text);
++    }
++
++    /**
++     * Checks a participant's signature on an encrypted chat message, against
++     * the Ed25519 key our Olm session with them was authenticated with (not
++     * whatever their presence says now). Without a session, nothing verifies.
++     *
++     * @param {string} participantId - The sender.
++     * @param {string} text - What the signature covers.
++     * @param {string} signature - The signature.
++     * @returns {boolean}
++     */
++    verifyChatSignature(participantId, text, signature) {
++        const participant = this._conf.getParticipantById(participantId);
++        const olmData = participant && this._getParticipantOlmData(participant);
++
++        if (!olmData?.session || !olmData.sessionEd25519 || !signature || !this._olmUtility) {
++            return false;
++        }
++
++        try {
++            // ed25519_verify throws if the signature does not verify.
++            this._olmUtility.ed25519_verify(olmData.sessionEd25519, text, signature);
++
++            return true;
++        } catch (e) {
++            logger.warn(`Invalid signature on an encrypted chat message from ${participantId}`);
++
++            return false;
++        }
++    }
++
++    /**
++     * Encrypts a private chat message over our Olm session with a participant.
++     *
++     * @param {string} participantId - The recipient.
++     * @param {string} plaintext - The message.
++     * @returns {Object|undefined} { type, body }, or undefined without a session.
++     */
++    encryptForParticipant(participantId, plaintext) {
++        const participant = this._conf.getParticipantById(participantId);
++        const session = participant && this._getParticipantOlmData(participant).session;
++
++        return session?.encrypt(plaintext);
++    }
++
++    /**
++     * Decrypts a private chat message from a participant, over our Olm session with them.
++     *
++     * @param {string} participantId - The sender.
++     * @param {number} type - The Olm message type.
++     * @param {string} body - The Olm message.
++     * @returns {string|undefined} The message, or undefined without a session. Throws if it doesn't decrypt.
++     */
++    decryptFromParticipant(participantId, type, body) {
++        const participant = this._conf.getParticipantById(participantId);
++        const session = participant && this._getParticipantOlmData(participant).session;
++
++        return session?.decrypt(type, body);
++    }
++
+     /**
+      * Reports a change in the participants who hold our media key.
+      *
+@@ -349,6 +418,7 @@ export class OlmAdapter extends Listenable {
+             this._keyRecipientsChanged();
+         }
+         olmData.hasOurKey = false;
++        olmData.sessionEd25519 = undefined;
+ 
+         // Clear all session-related state to allow clean re-initialization
+         olmData.pendingSessionUuid = undefined;
+@@ -705,6 +775,9 @@ export class OlmAdapter extends Listenable {
+                 // Remember the authenticated curve25519 key so SAS verification can bind to it.
+                 olmData.curve25519 = msg.data.idKey;
+ 
++                // And the Ed25519 key it was authenticated with: encrypted chat checks signatures against it.
++                olmData.sessionEd25519 = senderEd25519;
++
+                 // Sign our own curve25519 identity key so the initiator can authenticate the
+                 // session in the other direction as well.
+                 const signature = this._signKeys({ idKey: this._idKeys.curve25519 });
+@@ -779,6 +852,9 @@ export class OlmAdapter extends Listenable {
+                 // Remember the authenticated curve25519 key so SAS verification can bind to it.
+                 olmData.curve25519 = msg.data.idKey;
+ 
++                // And the Ed25519 key it was authenticated with: encrypted chat checks signatures against it.
++                olmData.sessionEd25519 = senderEd25519;
++
+                 // Remove OT keys that have been used to setup this session.
+                 this._olmAccount.remove_one_time_keys(session);
+ 
+diff --git a/modules/e2ee/VaultKeyHandler.js b/modules/e2ee/VaultKeyHandler.js
+index 7a11743b..5d28ee24 100644
+--- a/modules/e2ee/VaultKeyHandler.js
++++ b/modules/e2ee/VaultKeyHandler.js
+@@ -3,6 +3,7 @@ import { getLogger } from '@jitsi/logger';
+ import { JitsiConferenceEvents } from '../../JitsiConferenceEvents';
+ import { JITSI_MEET_MUC_TYPE } from '../xmpp/constants';
+ 
++import { E2EE_CHAT_TYPE } from './ChatCrypto';
+ import { KeyHandler } from './KeyHandler';
+ 
+ const logger = getLogger('e2ee:VaultKeyHandler');
+@@ -18,6 +19,10 @@ const logger = getLogger('e2ee:VaultKeyHandler');
+  * their E2EE properties, Olm messages (already encrypted) and E2EE events.
+  * The media keys go from the vault straight to the encryption worker, over a
+  * channel whose two ends this page hands over without keeping.
++ *
++ * Encrypted chat goes through the vault the same way: this page hands it what
++ * to say and sends the envelope it gets back, and hands it the envelopes that
++ * arrive; what they say comes back as E2EE_CHAT_* events.
+  */
+ export class VaultKeyHandler extends KeyHandler {
+     /**
+@@ -30,6 +35,7 @@ export class VaultKeyHandler extends KeyHandler {
+         this._rpc = undefined;
+         this._requests = new Map();
+         this._nextRequestId = 1;
++        this._chatReady = false;
+         this._createVault();
+ 
+         const describe = participant => {
+@@ -72,11 +78,22 @@ export class VaultKeyHandler extends KeyHandler {
+             });
+         });
+         conference.on(JitsiConferenceEvents.ENDPOINT_MESSAGE_RECEIVED, (participant, payload) => {
+-            payload?.[JITSI_MEET_MUC_TYPE] === 'olm' && this._send({
+-                from: participant.getId(),
+-                payload,
+-                type: 'endpoint-message'
+-            });
++            switch (payload?.[JITSI_MEET_MUC_TYPE]) {
++            case 'olm':
++                this._send({
++                    from: participant.getId(),
++                    payload,
++                    type: 'endpoint-message'
++                });
++                break;
++            case E2EE_CHAT_TYPE:
++                this._send({
++                    envelope: payload,
++                    from: participant.getId(),
++                    type: 'chat-envelope'
++                });
++                break;
++            }
+         });
+     }
+ 
+@@ -105,6 +122,30 @@ export class VaultKeyHandler extends KeyHandler {
+         };
+     }
+ 
++    /**
++     * Whether the vault holds our key, so encrypted chat can be sent.
++     *
++     * @returns {boolean}
++     */
++    get chatReady() {
++        return this._chatReady;
++    }
++
++    /**
++     * Encrypts a chat message in the vault.
++     *
++     * @param {Object} content - What to send: t (msg, reaction, poll or poll-answer) and its fields.
++     * @param {string} [to] - A participant ID, for a private message.
++     * @returns {Promise<Object>} { envelope, message }.
++     */
++    encryptChatMessage(content, to) {
++        return this._request({
++            content,
++            to,
++            type: 'chat-encrypt'
++        });
++    }
++
+     /**
+      * Sets up or tears down the keys, in the vault.
+      *
+@@ -112,14 +153,29 @@ export class VaultKeyHandler extends KeyHandler {
+      * @returns {Promise<void>}
+      */
+     _setEnabled(enabled) {
++        return this._request({
++            enabled,
++            type: 'set-enabled'
++        });
++    }
++
++    /**
++     * Sends the vault a request and waits for its answer.
++     *
++     * @param {Object} msg - The request.
++     * @returns {Promise<*>} The result; rejected with the vault's error.
++     */
++    _request(msg) {
+         const requestId = this._nextRequestId++;
+ 
+-        return new Promise(resolve => {
+-            this._requests.set(requestId, resolve);
++        return new Promise((resolve, reject) => {
++            this._requests.set(requestId, {
++                reject,
++                resolve
++            });
+             this._send({
+-                enabled,
+-                requestId,
+-                type: 'set-enabled'
++                ...msg,
++                requestId
+             });
+         });
+     }
+@@ -190,13 +246,19 @@ export class VaultKeyHandler extends KeyHandler {
+             break;
+         case 'event':
+             if (typeof msg.name === 'string' && msg.name.startsWith('conference.e2ee.')) {
++                if (msg.name === JitsiConferenceEvents.E2EE_CHAT_READY_CHANGED) {
++                    this._chatReady = Boolean(msg.args?.[0]);
++                }
+                 this.conference.eventEmitter.emit(msg.name, ...msg.args ?? []);
+             }
+             break;
+-        case 'done':
+-            this._requests.get(msg.requestId)?.();
++        case 'done': {
++            const request = this._requests.get(msg.requestId);
++
+             this._requests.delete(msg.requestId);
++            msg.error ? request?.reject(new Error(msg.error)) : request?.resolve(msg.result);
+             break;
++        }
+         default:
+             logger.warn('Unexpected message from the E2EE key vault');
+         }
+diff --git a/modules/e2ee/vault/index.js b/modules/e2ee/vault/index.js
+index 2e7846bf..5764b1fc 100644
+--- a/modules/e2ee/vault/index.js
++++ b/modules/e2ee/vault/index.js
+@@ -16,10 +16,16 @@
+ //   participant-features { id, features }, property-changed { id, name, oldValue, newValue },
+ //   endpoint-message { from, payload }, set-enabled { requestId, enabled },
+ //   start-verification { id }, mark-verified { id, verified },
+-//   start-group-verification, report-group-verification { roundId, matches }
++//   start-group-verification, report-group-verification { roundId, matches },
++//   chat-encrypt { requestId, content, to }, chat-envelope { from, envelope }
+ // Messages to the page:
+ //   ready, send { to, payload }, set-property { name, value },
+-//   event { name, args }, done { requestId }
++//   event { name, args }, done { requestId, result, error }
++//
++// Encrypted chat (ChatCrypto) runs here too: the page sends what to say and
++// gets back an envelope to send, and hands over envelopes that arrive and gets
++// back what they say (as E2EE_CHAT_* events). The chat keys, derived from the
++// media keys, never leave the vault.
+ 
+ // Olm's WebAssembly, from @matrix-org/olm, built into this script (a data: URL).
+ // The vault fetches nothing: in a sandboxed frame (opaque origin) WebKit refuses
+@@ -28,6 +34,7 @@
+ import olmWasm from '@matrix-org/olm/olm.wasm';
+ 
+ import { JitsiConferenceEvents } from '../../../JitsiConferenceEvents';
++import { ChatCrypto } from '../ChatCrypto';
+ import { ManagedKeyHandler } from '../ManagedKeyHandler';
+ 
+ import VaultConference from './VaultConference';
+@@ -69,31 +76,56 @@ const FORWARDED_EVENTS = [
+  */
+ function start(rpc, keyPort) {
+     const send = msg => rpc.postMessage(msg);
++    const emit = (name, ...args) => send({
++        args,
++        name,
++        type: 'event'
++    });
+     const conference = new VaultConference(send);
++    const olm = () => keys._olmAdapter; // eslint-disable-line no-use-before-define
++    const chat = new ChatCrypto({
++        decryptFrom: (from, type, body) => olm().decryptFromParticipant(from, type, body),
++        encryptFor: (to, plaintext) => olm().encryptForParticipant(to, plaintext),
++        myId: () => conference.myUserId(),
++        onFailed: (from, reason) => emit(JitsiConferenceEvents.E2EE_CHAT_MESSAGE_FAILED, from, reason),
++        onMessage: (from, kind, message) =>
++            emit(JitsiConferenceEvents.E2EE_CHAT_MESSAGE_RECEIVED, from, message, kind === 'private'),
++        onMissed: (from, kind, count) =>
++            emit(JitsiConferenceEvents.E2EE_CHAT_MESSAGES_MISSED, from, count, kind === 'private'),
++        onReadyChanged: ready => emit(JitsiConferenceEvents.E2EE_CHAT_READY_CHANGED, ready),
++        sign: text => olm().signChatMessage(text),
++        verify: (from, text, signature) => olm().verifyChatSignature(from, text, signature)
++    });
+ 
+-    // Where ManagedKeyHandler would talk to an E2EEContext: keys to the worker.
++    // Where ManagedKeyHandler would talk to an E2EEContext: keys to the worker,
++    // and to encrypted chat, which derives its keys from them.
+     const keysToWorker = {
+-        cleanup: participantId => keyPort.postMessage({
+-            operation: 'cleanup',
+-            participantId
+-        }),
+-        cleanupAll: () => keyPort.postMessage({ operation: 'cleanupAll' }),
++        cleanup: participantId => {
++            chat.cleanup(participantId);
++            keyPort.postMessage({
++                operation: 'cleanup',
++                participantId
++            });
++        },
++        cleanupAll: () => {
++            chat.cleanupAll();
++            keyPort.postMessage({ operation: 'cleanupAll' });
++        },
+         setEnabled: () => undefined,
+-        setKey: (participantId, key, keyIndex) => keyPort.postMessage({
+-            key,
+-            keyIndex,
+-            operation: 'setKey',
+-            participantId
+-        })
++        setKey: (participantId, key, keyIndex) => {
++            chat.setKey(participantId, key, keyIndex);
++            keyPort.postMessage({
++                key,
++                keyIndex,
++                operation: 'setKey',
++                participantId
++            });
++        }
+     };
+     const keys = new ManagedKeyHandler(conference, { e2eeCtx: keysToWorker });
+ 
+     for (const name of FORWARDED_EVENTS) {
+-        conference.eventEmitter.on(name, (...args) => send({
+-            args,
+-            name,
+-            type: 'event'
+-        }));
++        conference.eventEmitter.on(name, (...args) => emit(name, ...args));
+     }
+ 
+     rpc.onmessage = async ({ data: msg }) => {
+@@ -104,12 +136,32 @@ function start(rpc, keyPort) {
+             // What KeyHandler.setEnabled does with keys; the page does the media part.
+             keys.enabled = msg.enabled;
+             conference._e2eeEnabled = msg.enabled;
++            chat.setEnabled(msg.enabled);
+             await keys._setEnabled(msg.enabled);
+             send({
+                 requestId: msg.requestId,
+                 type: 'done'
+             });
+             break;
++        case 'chat-encrypt':
++            try {
++                send({
++                    requestId: msg.requestId,
++                    result: await chat.encrypt(msg.content, msg.to || undefined),
++                    type: 'done'
++                });
++            } catch (error) {
++                send({
++                    error: error?.message ?? 'failed',
++                    requestId: msg.requestId,
++                    type: 'done'
++                });
++            }
++            break;
++        case 'chat-envelope':
++            typeof msg.from === 'string' && conference.getParticipantById(msg.from)
++                && chat.receive(msg.from, msg.envelope);
++            break;
+         case 'start-verification':
+             participant(msg.id) && keys.sasVerification.startVerification(participant(msg.id));
+             break;

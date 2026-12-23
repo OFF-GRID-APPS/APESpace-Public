@@ -4,7 +4,7 @@ This kit lets you **become the meeting server** and try to read an end-to-end-en
 
 > Can whoever runs the server read the meeting, or silently sit in the middle of the key exchange, without anyone noticing?
 
-You run it yourself, against a real APESpace meeting (development, production, or a server you built from source), and watch the attacks fail.
+You run it yourself, against a real APESpace meeting (on production, or on a server you built from source), and watch the attacks fail.
 
 ## The claim, and its one condition
 
@@ -177,11 +177,33 @@ Against a library without the key vault, the page walk finds the media key (at `
 
 ## What the server can read of each content channel — `checks/content-channels.mjs`
 
-In an encrypted meeting, Alice uses every content channel (display name, chat, private chat, poll, reaction, file sharing), each with a unique marker. A tap in her browser records everything she sends to the servers (WebSocket, data channel, HTTP), and the check reports for each channel whether the marker left readable, on which path, and whether Bob received it. An inventory, not a pass/fail test: only audio, video and screen sharing are end-to-end encrypted.
+In an encrypted meeting, Alice uses every content channel (display name, chat, private chat, poll, a reaction to a chat message, a floating meeting reaction, file sharing), each with a unique marker, through the app as people use it. A tap in her browser records everything she sends to the servers (WebSocket, data channel, HTTP), and the check reports for each channel whether the marker left readable, on which path, and whether Bob received it. An inventory, not a pass/fail test. On a build with encrypted chat, chat, private chat, polls and reactions to chat messages are not found in clear; the display name, floating meeting reactions and shared files are readable by the server they pass through.
 
 ```sh
 node checks/content-channels.mjs --url "https://<meeting URL>"
 ```
+
+## End-to-end encrypted chat — `checks/e2ee-chat.mjs`
+
+Alice, Bob and Carol switch end-to-end encryption on and use the chat through the app: a message to everyone, a private message to Bob, a reaction, and (where the deployment has polls) a poll and a vote. The script plays the server on Bob's signalling connection, where it can read, rewrite and invent anything Bob receives. Once the real messages have arrived, it replays Alice's message, moves it and her private message to Carol, changes one character of its ciphertext, and slips in plain messages and a plain reaction under Alice's and Carol's names. Then Dave joins late, and Alice switches encryption off.
+
+| Check | Passes when |
+|---|---|
+| Content arrives (control) | Bob shows the message, the private message, the reaction, the poll and its vote count |
+| Private stays private | Carol has nothing of Alice's message to Bob |
+| Nothing readable on the wire | no WebSocket frame any browser sent or received carries a marker, and no plain reaction is sent |
+| A replay is shown once | Bob still shows Alice's message once |
+| A message can't be moved to another sender | Bob shows nothing as Carol's |
+| Tampering is rejected | no new message appears |
+| A plain message can't be slipped in | Bob shows none of the forged messages or the forged reaction, and his chat says a message wasn't encrypted and was hidden |
+| A late joiner can't read earlier messages | Dave has none of what was sent before he joined, but does show what is sent after |
+| Switching encryption off is announced | everyone's chat says messages are no longer end-to-end encrypted |
+
+```sh
+node checks/e2ee-chat.mjs --url "https://<meeting URL>"
+```
+
+Against a build without encrypted chat, the messages cross the server in clear, a late joiner receives the earlier messages, and the forged messages are shown, so the run reports `INSECURE`.
 
 ## The build fingerprint in the meeting — `checks/build-fingerprint.mjs`
 

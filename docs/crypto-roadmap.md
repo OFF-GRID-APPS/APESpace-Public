@@ -1,14 +1,15 @@
 # Cryptographic libraries and roadmap
 
-_Status: approved by APE Space · 15 November 2026. Answers checklist rows KEY-07 (key exchange library) and KEY-08 (post-quantum)._
+_Status: approved by APE Space · 15 November 2026. Encrypted chat added on 23 December 2026. Answers checklist rows KEY-07 (key exchange library) and KEY-08 (post-quantum)._
 
 ## What APE Space uses
 
 | Part | Library and version | Pinned by | Algorithms |
 |---|---|---|---|
 | Key exchange and emoji check | `@matrix-org/olm` 3.2.15 (libolm, compiled to WebAssembly) | npm lockfile integrity hash; the served `olm.js` and `olm.wasm` hashes in `extension/config.json` | Curve25519 key agreement, Ed25519 signatures, AES-256-CBC with HMAC-SHA-256 |
-| Media frame encryption, key ratchet | lib-jitsi-meet v2118.0.0 + eight public patches, using the browser's Web Crypto | the vendored package's hash; the served files' hashes in `extension/config.json`; rebuilt by `e2ee-module/build.sh` | AES-128-GCM, HKDF-SHA-256 |
+| Media frame encryption, key ratchet | lib-jitsi-meet v2118.0.0 + ten public patches, using the browser's Web Crypto | the vendored package's hash; the served files' hashes in `extension/config.json`; rebuilt by `e2ee-module/build.sh` | AES-128-GCM, HKDF-SHA-256 |
 | Group safety number | `group-safety-number.patch`, Web Crypto | as above | SHA-256 |
+| Chat, reactions to messages and polls | `e2ee-chat.patch`, Web Crypto and Olm | as above | AES-256-GCM, HKDF-SHA-256, Ed25519 signatures; private messages over the Olm session |
 
 ## KEY-07: the Olm library
 

@@ -2,14 +2,14 @@
 
 APESpace meetings are end-to-end encrypted by **lib-jitsi-meet**, Jitsi's open-source WebRTC library, and the keys are held by Olm. This folder lets you rebuild every file of the encryption code APESpace serves, from public source, and check each is byte-for-byte the same.
 
-Source: [jitsi/lib-jitsi-meet](https://github.com/jitsi/lib-jitsi-meet) v2118.0.0 (`67fd2c84`) + `olm-key-auth.patch` + `hidden-key-recipients.patch` + `group-safety-number.patch` + `e2ee-key-vault.patch` + `newcomer-key-ratchet.patch` + `dtx-empty-frames.patch` + `frame-counter-replay.patch` + `vp8-on-reenable.patch`, and [@matrix-org/olm](https://www.npmjs.com/package/@matrix-org/olm) 3.2.15 from the npm registry.
+Source: [jitsi/lib-jitsi-meet](https://github.com/jitsi/lib-jitsi-meet) v2118.0.0 (`67fd2c84`) + `olm-key-auth.patch` + `hidden-key-recipients.patch` + `group-safety-number.patch` + `e2ee-key-vault.patch` + `newcomer-key-ratchet.patch` + `dtx-empty-frames.patch` + `frame-counter-replay.patch` + `vp8-on-reenable.patch` + `e2ee-switch-transition.patch` + `e2ee-chat.patch`, and [@matrix-org/olm](https://www.npmjs.com/package/@matrix-org/olm) 3.2.15 from the npm registry.
 
 | Served as | What it is | SHA-256 |
 |---|---|---|
-| `/libs/lib-jitsi-meet.min.js` | The library | `686d5d759c1a7173736de95cf83fd61ca9fc2abcaedd39ba36e1bd8c8ee0a20c` |
-| `/libs/lib-jitsi-meet.e2ee-worker.js` | Encrypts and decrypts media frames | `61ae549c1f20e0ff1134114b351dd5c7333c7ca68e811a7f0a5806090b2b220e` |
+| `/libs/lib-jitsi-meet.min.js` | The library | `03d1a04e5712ec9e704637c51f675bfe1b25e29cc067c7f52dec9e0367452660` |
+| `/libs/lib-jitsi-meet.e2ee-worker.js` | Encrypts and decrypts media frames | `1ead0b867f2c285b215348fc687d51843ca0a8b2d4548ec2e7f1e076ab067aeb` |
 | `/libs/lib-jitsi-meet.e2ee-vault.html` | The key vault page (sandboxed frame) | `e5e9a55757ff0c2f9131032a41503bdfd4f3cd01a3f20b3a0923f8ffcac6c157` |
-| `/libs/lib-jitsi-meet.e2ee-vault.js` | The key vault's code (unminified) | `3998dee7c80ca1a00dd754b5ea8ab57730e5e9e83dc3023a9e5364120e645ab6` |
+| `/libs/lib-jitsi-meet.e2ee-vault.js` | The key vault's code (unminified) | `2cb928bfbce0ff99a86ef9f13f5b7c7a260bf88d0a77a4804401b39fd27c825f` |
 | `/libs/olm.js` | Olm, from @matrix-org/olm | `cf9a793bcbad919967d79e7f2bf52e0492b646332d36ee7e1c2d1b0ff47b3c40` |
 | `/libs/olm.wasm` | Olm, from @matrix-org/olm | `3fc8dbfe8f44d550b1c9165e6c2af33323aaeba0a5ec223cef74959dd434642b` |
 
@@ -73,6 +73,29 @@ It changes `modules/e2ee/Context.ts` and its tests.
 
 It changes `modules/e2ee/KeyHandler.js`.
 
+`e2ee-switch-transition.patch` is APESpace's own: switching E2EE off no longer plays still-encrypted media as noise.
+
+- Participants switch at slightly different moments. A client switching E2EE off kept encrypting until every participant acknowledged its "no key" message, but a participant who had already seen the switch had closed the channel that message needed, so the client waited out a 5 second timeout. Those who had already switched off handed its encrypted frames to their decoders: loud noise and garbled video.
+- With the patch, a client stops encrypting as soon as E2EE is switched off.
+- For 20 seconds after a switch on or off, a receiver whose E2EE is off recognises frames that are still encrypted by their trailer. It decrypts them if it still holds the key and drops them otherwise.
+- When E2EE goes off, once a stream has sent a plain frame, the rest of that stream passes through, because about one plain VP8 frame in a hundred ends in bytes that look like the trailer.
+- A receiver with E2EE on is unchanged: it still accepts no unencrypted frame that carries data.
+- In a test meeting with three participants, each of the other two received 240 encrypted audio frames over 4.8 seconds after the moderator switched E2EE off; with the patch, none.
+
+It changes `modules/e2ee/Context.ts` and its tests, `E2EEContext.js`, `KeyHandler.js` and `Worker.ts`.
+
+`e2ee-chat.patch` is APESpace's own: while E2EE is on, chat messages, private messages, reactions to chat messages and polls are end-to-end encrypted. Everything that uses a key runs in the key vault (new file `modules/e2ee/ChatCrypto.ts`); the page passes it the text to send and relays the encrypted envelopes.
+
+- A message to everyone is encrypted with AES-256-GCM. Its key is derived with HKDF-SHA-256 from the sender's media key, so it follows the same rules: hidden participants never get it, a newcomer can't read what was sent before they joined, and it changes when someone leaves.
+- Each of those messages is signed with the sender's Ed25519 identity key, so another participant who holds the sender's media key can't write in their name.
+- A private message is encrypted over the Olm session between the two people, so only they can read it.
+- Each message carries an ID and a counter: a replayed message is dropped, and a gap that stays open for 15 seconds is reported. The text is padded to a multiple of 64 bytes, which hides its exact length.
+- The server still sees who sent a message, to whom, when, and its padded size.
+
+What it doesn't cover: display names, the floating meeting reactions, shared files and their entries in the chat, and lobby chat are not end-to-end encrypted. With E2EE off, neither is chat.
+
+It changes `modules/e2ee/` (`ChatCrypto.ts` and its tests, `E2EEncryption.js`, `OlmAdapter.js`, `VaultKeyHandler.js`, `vault/index.js`), `JitsiConference.ts` and `JitsiConferenceEvents.ts`.
+
 ## Rebuild it
 
 Needs git and Docker:
@@ -81,8 +104,8 @@ Needs git and Docker:
 ./build.sh
 ```
 
-It clones Jitsi's repository, checks out v2118.0.0, applies the eight patches, builds in the `node:20` image, downloads @matrix-org/olm 3.2.15 from the npm registry, and prints the SHA-256 of each file above. They must equal the table, which is also what the [verification page](../) checks the servers serve.
+It clones Jitsi's repository, checks out v2118.0.0, applies the ten patches, builds in the `node:20` image, downloads @matrix-org/olm 3.2.15 from the npm registry, and prints the SHA-256 of each file above. They must equal the table, which is also what the [verification page](../) checks the servers serve.
 
 ## Read it
 
-The encryption itself (key exchange, emoji verification, frame encryption, the key vault) is in `modules/e2ee/` of lib-jitsi-meet. With these patches applied, everything in the library is public source.
+The encryption itself (key exchange, emoji verification, frame encryption, chat encryption, the key vault) is in `modules/e2ee/` of lib-jitsi-meet. With these patches applied, everything in the library is public source.

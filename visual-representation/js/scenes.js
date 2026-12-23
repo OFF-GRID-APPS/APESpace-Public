@@ -80,7 +80,7 @@ window.WT = window.WT || {};
             nodes: [
                 { id: 'srcz', kind: 'zone', x: 20, y: 40, w: 250, h: 340, label: 'Private source repository', icon: '🔒', tone: 'closed' },
                 { id: 'pr', x: 40, y: 88, w: 210, h: 78, icon: '👩‍💻', label: 'Pull request', sub: 'a change, reviewed by the Project Lead', tone: 'closed' },
-                { id: 'develop', x: 40, y: 196, w: 210, h: 62, icon: '🌿', label: 'develop branch', sub: 'feeds the development server', tone: 'closed' },
+                { id: 'develop', x: 40, y: 196, w: 210, h: 62, icon: '🌿', label: 'develop branch', sub: 'where releases are tested first', tone: 'closed' },
                 { id: 'main', x: 40, y: 296, w: 210, h: 62, icon: '🌳', label: 'master branch', sub: 'feeds production', tone: 'closed' },
                 { id: 'oidc', x: 20, y: 430, w: 250, h: 84, icon: '🎫', label: 'GitHub identity token', sub: 'GitHub vouches: “this is the build workflow of this repo, on this branch”', tone: 'github' },
 
@@ -100,7 +100,7 @@ window.WT = window.WT || {};
                 { id: 'cfg', x: 780, y: 310, w: 186, h: 128, icon: '🔧', label: 'e2ee-module/ + config.json', sub: 'public patches and the expected encryption fingerprints', tone: 'public' },
                 { id: 'rules', x: 976, y: 310, w: 184, h: 128, icon: '🚫', label: 'Append-only', sub: 'no force-push, no deletion: history can’t be rewritten', tone: 'github' },
 
-                { id: 'devenv', x: 760, y: 500, w: 200, h: 100, icon: '🧪', label: 'Development server', sub: 'conference.dev.apespace…', tone: 'server' },
+                { id: 'devenv', x: 760, y: 500, w: 200, h: 100, icon: '🧪', label: 'Test server', sub: 'APE Space tests each release here', tone: 'server' },
                 { id: 'prodenv', x: 980, y: 500, w: 200, h: 100, icon: '🏭', label: 'Production server', sub: 'customers’ meetings', tone: 'server' }
             ],
             edges: [
@@ -128,7 +128,7 @@ window.WT = window.WT || {};
                 { id: 'vpage', x: 40, y: 90, w: 400, h: 62, icon: '🔎', label: 'Verification page', sub: 'a static page with no backend', tone: 'public' },
                 { id: 'v1', x: 40, y: 161, w: 400, h: 80, icon: '1️⃣', label: 'Load the signed releases', sub: 'each manifest’s SHA-256 must equal its release ID', tone: 'browser' },
                 { id: 'v2', x: 40, y: 250, w: 400, h: 84, icon: '2️⃣', label: 'Check every signature', sub: 'with the browser’s own cryptography', tone: 'browser' },
-                { id: 'v3', x: 40, y: 343, w: 400, h: 80, icon: '3️⃣', label: 'Which release does each server run?', sub: 'fingerprint its app bundle, find the release that lists it', tone: 'browser' },
+                { id: 'v3', x: 40, y: 343, w: 400, h: 80, icon: '3️⃣', label: 'Which release does production run?', sub: 'fingerprint its app bundle, find the release that lists it', tone: 'browser' },
                 { id: 'v4', x: 40, y: 432, w: 400, h: 80, icon: '4️⃣', label: 'Compare every file', sub: 'download, fingerprint, compare with the signed manifest', tone: 'browser' },
                 { id: 'v5', x: 40, y: 521, w: 400, h: 72, icon: '5️⃣', label: 'Encryption code = public rebuild', sub: 'six files, six expected fingerprints', tone: 'browser' },
                 { id: 'vres', x: 40, y: 602, w: 400, h: 74, icon: '🧾', label: 'Result', tone: 'screen' },
@@ -143,11 +143,10 @@ window.WT = window.WT || {};
                 { id: 'encfp', x: 900, y: 212, w: 260, h: 114, icon: '🔢', label: 'Expected encryption fingerprints', sub: 'lib-jitsi-meet · worker · vault page · vault script · olm.js · olm.wasm', tone: 'public' },
 
                 { id: 'envz', kind: 'zone', x: 520, y: 380, w: 300, h: 300, label: 'APE Space servers', icon: '🏢', tone: 'server' },
-                { id: 'vdev', x: 540, y: 428, w: 260, h: 110, icon: '🧪', label: 'Development', sub: 'conference.dev.apespace.apept.net', tone: 'server' },
-                { id: 'vprod', x: 540, y: 554, w: 260, h: 110, icon: '🏭', label: 'Production', sub: 'customers’ meetings', tone: 'server' },
+                { id: 'vprod', x: 540, y: 470, w: 260, h: 130, icon: '🏭', label: 'Production', sub: 'conference.apespace.getape.net: customers’ meetings', tone: 'server' },
 
                 { id: 'rebz', kind: 'zone', x: 880, y: 380, w: 300, h: 300, label: 'Anyone’s own rebuild', icon: '🛠️', tone: 'public' },
-                { id: 'rebuild', x: 900, y: 428, w: 260, h: 120, icon: '🔁', label: 'e2ee-module/build.sh', sub: 'Jitsi’s public source + 8 public patches + Olm from npm → the same six fingerprints', tone: 'public' },
+                { id: 'rebuild', x: 900, y: 428, w: 260, h: 120, icon: '🔁', label: 'e2ee-module/build.sh', sub: 'Jitsi’s public source + 10 public patches + Olm from npm → the same six fingerprints', tone: 'public' },
                 { id: 'upstream', x: 900, y: 566, w: 260, h: 98, icon: '🌐', label: 'Public sources', sub: 'github.com/jitsi/lib-jitsi-meet v2118 · npm @matrix-org/olm 3.2.15', tone: 'github' }
             ],
             edges: [
@@ -159,10 +158,8 @@ window.WT = window.WT || {};
                 { id: 'encfp-pages', a: 'encfp', b: 'pages', kind: 'trust', ay: 250, by: 148 },
                 { id: 'rebuild-encfp', a: 'rebuild', b: 'encfp', kind: 'equal', label: '=' },
                 { id: 'upstream-rebuild', a: 'upstream', b: 'rebuild', kind: 'file' },
-                { id: 'vdev-v3', a: 'vdev', b: 'v3', kind: 'file', ay: 456, by: 390 },
-                { id: 'vprod-v3', a: 'vprod', b: 'v3', kind: 'file', ay: 580, by: 410 },
-                { id: 'vdev-v4', a: 'vdev', b: 'v4', kind: 'file', ay: 510, by: 472 },
-                { id: 'vprod-v4', a: 'vprod', b: 'v4', kind: 'file', ay: 630, by: 496 }
+                { id: 'vprod-v3', a: 'vprod', b: 'v3', kind: 'file', ay: 505, by: 395 },
+                { id: 'vprod-v4', a: 'vprod', b: 'v4', kind: 'file', ay: 560, by: 480 }
             ]
         },
 
@@ -213,13 +210,13 @@ window.WT = window.WT || {};
             nodes: [
                 { id: 'srcz', kind: 'zone', x: 20, y: 40, w: 220, h: 360, label: 'Public sources', icon: '🌐', tone: 'github' },
                 { id: 'jitsi', x: 36, y: 86, w: 188, h: 92, icon: '📚', label: 'Jitsi’s source', sub: 'lib-jitsi-meet v2118 (commit 67fd2c84)', tone: 'github' },
-                { id: 'patches', x: 36, y: 192, w: 188, h: 92, icon: '🩹', label: '8 public patches', sub: 'key auth · hidden recipients · group number · key vault · newcomer keys · replay · 2 more', tone: 'public' },
+                { id: 'patches', x: 36, y: 192, w: 188, h: 92, icon: '🩹', label: '10 public patches', sub: 'key auth · hidden recipients · group number · key vault · newcomer keys · replay · chat · 3 more', tone: 'public' },
                 { id: 'olmnpm', x: 36, y: 298, w: 188, h: 90, icon: '📦', label: 'Olm 3.2.15', sub: '@matrix-org/olm from npm', tone: 'github' },
                 { id: 'rb', x: 280, y: 160, w: 200, h: 140, icon: '🔁', label: 'build.sh', sub: 'anyone runs it: clones, patches, builds in Docker (node:20)', tone: 'public' },
-                { id: 'fps', x: 520, y: 160, w: 200, h: 140, icon: '🔢', label: 'Six fingerprints', sub: '686d5d75… 61ae549c… e5e9a557… 3998dee7… cf9a793b… 3fc8dbfe…', tone: 'public' },
+                { id: 'fps', x: 520, y: 160, w: 200, h: 140, icon: '🔢', label: 'Six fingerprints', sub: '03d1a04e… 1ead0b86… e5e9a557… 2cb928bf… cf9a793b… 3fc8dbfe…', tone: 'public' },
                 { id: 'cfgx', x: 770, y: 40, w: 190, h: 100, icon: '🔧', label: 'config.json', sub: 'the expected encryption fingerprints', tone: 'sigstore' },
                 { id: 'manx', x: 770, y: 180, w: 190, h: 100, icon: '🗃️', label: 'Signed release', sub: 'manifest: every file’s SHA-256, signed by CI', tone: 'github' },
-                { id: 'srvx', x: 770, y: 320, w: 190, h: 100, icon: '🏢', label: 'Served by dev & prod', sub: 'checked by the verification page', tone: 'server' },
+                { id: 'srvx', x: 770, y: 320, w: 190, h: 100, icon: '🏢', label: 'Served by production', sub: 'checked by the verification page', tone: 'server' },
                 { id: 'brx', x: 1000, y: 160, w: 180, h: 140, icon: '💻', label: 'Loaded in your meeting', sub: 'checked by the extension, every meeting', tone: 'browser' },
 
                 { id: 'lockz', kind: 'zone', x: 20, y: 450, w: 1160, h: 230, label: 'Only those files run, and the keys stay in the vault', icon: '🛡️', tone: 'public' },

@@ -4,7 +4,7 @@
 //   cd APESpace-Public
 //   node verify/cli.mjs
 //
-// Exits with 0 only if every environment serves exactly the same signed release.
+// Exits with 0 only if production serves exactly a signed release.
 
 import fs from 'node:fs';
 
@@ -14,7 +14,7 @@ const config = JSON.parse(fs.readFileSync(new URL('../extension/config.json', im
 const short = id => id.slice(0, 16);
 let last = '';
 
-const { results, allVerified, sameRelease } = await checkAll(config, (env, done, total) => {
+const { results, allVerified } = await checkAll(config, (env, done, total) => {
     const line = `  ${env.name}: comparing files ${done}/${total}`;
 
     if (process.stdout.isTTY && line !== last) {
@@ -47,7 +47,7 @@ for (const r of results) {
         : '  ✗ encryption code differs from the published build');
 }
 
-console.log(`\n${sameRelease
-    ? `✓ All environments serve the same signed release (${short(results[0].release.id)}…)`
-    : allVerified ? '✗ Environments serve different releases' : '✗ Verification failed'}`);
-process.exit(sameRelease ? 0 : 1);
+console.log(`\n${allVerified
+    ? `✓ Production serves a signed release (${short(results[0].release.id)}…)`
+    : '✗ Verification failed'}`);
+process.exit(allVerified ? 0 : 1);
