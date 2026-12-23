@@ -23,7 +23,8 @@ Even with end-to-end encryption, the servers learn:
 - who joined which meeting, when, and for how long;
 - display names, and the IP address each participant connected from;
 - traffic patterns: who is speaking and when, and how active the video is (but not what is said or shown);
-- everything sent in chat, polls, reactions and shared files, which aren't end-to-end encrypted.
+- shared files, floating reactions and lobby chat, which aren't end-to-end encrypted;
+- for chat messages, reactions to messages and polls, which are: who sent them, to whom, when, and their approximate size, but not what they say.
 
 ## Deletion
 

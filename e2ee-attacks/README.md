@@ -4,7 +4,7 @@ This kit lets you **become the meeting server** and try to read an end-to-end-en
 
 > Can whoever runs the server read the meeting, or silently sit in the middle of the key exchange, without anyone noticing?
 
-You run it yourself, against a real APESpace meeting (development, production, or a server you built from source), and watch the attacks fail.
+You run it yourself, against a real APESpace meeting (on production, or on a server you built from source), and watch the attacks fail.
 
 ## The claim, and its one condition
 

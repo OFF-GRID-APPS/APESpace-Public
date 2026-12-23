@@ -27,4 +27,4 @@ Encryption can't protect what happens on a device itself. Before encrypting and 
 
 ## What isn't end-to-end encrypted
 
-Chat, polls, reactions, shared files, participant names and meeting details go through APE Space's servers without end-to-end encryption. Don't put anything sensitive in them.
+Shared files, floating reactions, lobby chat, participant names and meeting details go through APE Space's servers without end-to-end encryption. Don't put anything sensitive in them. Chat, private messages, reactions to messages and polls are end-to-end encrypted, but only while end-to-end encryption is on.

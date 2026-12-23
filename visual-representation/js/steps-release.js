@@ -3,7 +3,7 @@
 window.WT = window.WT || {};
 
 (function () {
-    const REL = '0637578c8430fc94…';
+    const REL = '31aa47dedc1942f0…';
     const WF = 'https://github.com/OFF-GRID-APPS/APESpace-Jitsi-Meet-WebApp/.github/workflows/build-docker-image.yml@refs/heads/develop';
 
     // ================================================================ 8
@@ -59,18 +59,18 @@ window.WT = window.WT || {};
                         <li><code>.github/release/make-manifest.mjs</code> walks <code>/usr/share/jitsi-meet</code> and writes <code>{"schema":"apespace-web-manifest/v1","files":{"/path":{"sha256","size"}}}</code>, sorted, with no timestamps. Its SHA-256 is the release ID.</li>
                         <li><code>make-build-record.mjs</code> writes <code>apespace-build-record/v1</code>: release, file count, <code>image@digest</code>, the SHA-256 of the software bill of materials (SBOM), source repository, branch and commit, <code>builtAt</code>, and the Actions run URL.</li>
                     </ul>
-<pre><code>{ "release": "0637578c8430fc9441817a75…",
+<pre><code>{ "release": "31aa47dedc1942f0dd355925…",
   "files": 732,
   "image": "ghcr.io/off-grid-apps/…@sha256:…",
-  "sbom": "a89a542d…",
-  "source": { "branch": "develop", "commit": "fcf8952…" },
-  "builtAt": "2026-11-…", "run": "https://github.com/…/actions/runs/…" }</code></pre>`,
+  "sbom": "4280094c…",
+  "source": { "branch": "develop", "commit": "cf72d09…" },
+  "builtAt": "2026-12-23T08:33:39.759Z", "run": "https://github.com/…/actions/runs/…" }</code></pre>`,
                 flows: [
                     { e: 'build-fp', label: '~730 files', k: 'file', at: 0, dur: 1000 },
                     { e: 'fp-rec', label: `release ${REL.slice(0, 8)}…`, k: 'file', at: 1200, dur: 1000 }
                 ],
                 inner: {
-                    fp: [ [ '', 0 ], [ '<code>/libs/lib-jitsi-meet.min.js → 686d5d75…</code>', 900 ] ]
+                    fp: [ [ '', 0 ], [ '<code>/libs/lib-jitsi-meet.min.js → 03d1a04e…</code>', 900 ] ]
                 }
             },
             {
@@ -112,7 +112,7 @@ window.WT = window.WT || {};
                     <p>The repository is <b>append-only</b>. New records can be added, but history can't be rewritten or deleted. Combined with the public Rekor log, a release can never be quietly swapped for another.</p>`,
                 hood: `
                     <ul>
-                        <li>Files: <code>releases/&lt;id&gt;/manifest.json</code>, <code>releases/&lt;id&gt;/builds/&lt;UTC time&gt;-&lt;branch&gt;-&lt;commit7&gt;.json</code> and <code>….json.sigstore.json</code> and <code>….sbom.cdx.json</code>. Commit message: <code>release 0637578c8430fc94: develop build fcf8952</code>.</li>
+                        <li>Files: <code>releases/&lt;id&gt;/manifest.json</code>, <code>releases/&lt;id&gt;/builds/&lt;UTC time&gt;-&lt;branch&gt;-&lt;commit7&gt;.json</code> and <code>….json.sigstore.json</code> and <code>….sbom.cdx.json</code>. Commit message: <code>release 31aa47dedc1942f0: develop build cf72d09</code>.</li>
                         <li>CI writes with a <b>deploy key</b> that has write access to that one repository only (secret <code>TRANSPARENCY_DEPLOY_KEY</code>), and pins GitHub's SSH host key. If two builds publish at once, it retries with a rebase.</li>
                         <li>A branch ruleset blocks force pushes and deletions.</li>
                     </ul>`,
@@ -121,13 +121,13 @@ window.WT = window.WT || {};
             },
             {
                 scene: 'pipeline',
-                title: 'The development server updates',
+                title: 'The release is tested first',
                 focus: [ 'reg', 'devenv', 'rel' ],
                 plain: `
-                    <p>The development server pulls the new image and starts serving it. From this moment, anyone can test this exact release on development, as thoroughly as they like: with the attack kit, the Inspector, or their own tools.</p>
-                    <p>And anyone can confirm that development really serves it, with the verification page (chapter 9).</p>`,
+                    <p>APE Space's test server pulls the new image and starts serving it. APE Space tests this exact release there before any customer gets it.</p>
+                    <p>Its signed record is already public, so whatever reaches production later can be compared with it, file by file.</p>`,
                 hood: `
-                    <p>The development server watches the registry and redeploys when <code>develop</code>'s image changes. The verification page then finds the release by fingerprinting <code>/libs/app.bundle.min.js</code> and compares every file with that release's manifest.</p>`,
+                    <p>The test server watches the registry and redeploys when <code>develop</code>'s image changes. For production, the verification page (chapter 9) finds the release by fingerprinting <code>/libs/app.bundle.min.js</code> and compares every file with that release's manifest.</p>`,
                 flows: [ { e: 'reg-devenv', label: 'pull new image', k: 'file', at: 0, dur: 1600 } ],
                 chips: { devenv: [ [ `runs ${REL.slice(0, 8)}…`, 'ok', 1600 ] ] }
             },
@@ -138,12 +138,11 @@ window.WT = window.WT || {};
                 plain: `
                     <p>Once the release is tested, <b>develop is merged into master</b>, the production branch. The build system builds again, this time from master.</p>
                     <p>Because the build is reproducible, the files come out <b>byte-for-byte identical</b>, so the release ID is <b>the same</b>. The build system adds a second signed record, “built from master”, to the same release folder, and production pulls the image.</p>
-                    <p>So anyone can see that <b>production runs exactly the code that was tested on development</b>, not something similar.</p>
-                    <p><b>Today (16 November 2026):</b> the current production server, conference.apespace.getape.net, still runs an earlier version of the app that isn't one of the signed releases and doesn't have these protections, so the verification page reports it as not verified. Its replacement, conference2.apespace.getape.net, already runs the same signed release as development and becomes production after testing, planned by 29 November 2026.</p>`,
+                    <p>So anyone can see that <b>production runs exactly the release that was built and tested before it</b>, not something similar.</p>`,
                 hood: `
                     <ul>
                         <li>The second record is signed by the same workflow with the identity <code>…@refs/heads/master</code>. The checks accept <code>develop</code>, <code>staging</code>, <code>main</code> or <code>master</code> and nothing else.</li>
-                        <li>The verification page reports “development and production run the same signed release” only when both environments match the same release ID file for file.</li>
+                        <li>The verification page reports “production runs a signed release” only when production matches one release ID file for file.</li>
                     </ul>`,
                 flows: [
                     { e: 'develop-main', label: 'merge', k: 'file', at: 0, dur: 900 },
@@ -170,9 +169,9 @@ window.WT = window.WT || {};
                     <p>So a change to the encryption code needs a <b>public change</b> too: a new patch and new fingerprints that anyone can read and rebuild. Until that's published, the verification page and the extension flag the server's encryption files as not matching.</p>`,
                 hood: `
                     <ul>
-                        <li><code>e2ee-module/</code> holds the eight patches (<code>olm-key-auth.patch</code> (Jitsi's own fix 4a958bc1), <code>hidden-key-recipients.patch</code>, <code>group-safety-number.patch</code>, <code>e2ee-key-vault.patch</code>, <code>newcomer-key-ratchet.patch</code>, <code>dtx-empty-frames.patch</code> (Jitsi's own fix 8b4d9371), <code>frame-counter-replay.patch</code> and <code>vp8-on-reenable.patch</code>) and <code>build.sh</code>.</li>
+                        <li><code>e2ee-module/</code> holds the ten patches (<code>olm-key-auth.patch</code> (Jitsi's own fix 4a958bc1), <code>hidden-key-recipients.patch</code>, <code>group-safety-number.patch</code>, <code>e2ee-key-vault.patch</code>, <code>newcomer-key-ratchet.patch</code>, <code>dtx-empty-frames.patch</code> (Jitsi's own fix 8b4d9371), <code>frame-counter-replay.patch</code>, <code>vp8-on-reenable.patch</code>, <code>e2ee-switch-transition.patch</code> and <code>e2ee-chat.patch</code>) and <code>build.sh</code>.</li>
                         <li><code>config.json → encryptionLibrary.files</code> lists the six served paths with their SHA-256s. The verification check requires each one to be in the release with exactly that hash, and to be served that way.</li>
-                        <li>Order of operations: the fork's build reaches development first, then the public patch and fingerprints are merged. Otherwise the public check would fail.</li>
+                        <li>Order of operations: the public patch and fingerprints are published together with the production release that contains them. Until they are, the public check fails.</li>
                     </ul>`,
                 chips: { cfg: [ [ '6 expected fingerprints', 'enc' ] ] }
             }
@@ -180,7 +179,7 @@ window.WT = window.WT || {};
     });
 
     // ================================================================ 9
-    const ver = 'Verified: development and production run the same signed release';
+    const ver = 'Verified: production runs a signed release';
 
     WT.chapters.push({
         id: 'page',
@@ -220,7 +219,7 @@ window.WT = window.WT || {};
                     { e: 'raw-v1', label: 'manifest.json', k: 'file', at: 1200, dur: 1100 },
                     { e: 'raw-v1', label: 'manifest.json', k: 'file', at: 1700, dur: 1100 }
                 ],
-                inner: { v1: [ [ '', 0 ], [ '<code>sha256(manifest) = 0637578c… ✓</code>', 2800 ] ] },
+                inner: { v1: [ [ '', 0 ], [ '<code>sha256(manifest) = 31aa47de… ✓</code>', 2800 ] ] },
                 state: { v1: [ 'ok', 2800 ] }
             },
             {
@@ -251,48 +250,42 @@ window.WT = window.WT || {};
             },
             {
                 scene: 'verify',
-                title: 'Which release does each server run?',
-                focus: [ 'v3', 'vdev', 'vprod' ],
+                title: 'Which release does production run?',
+                focus: [ 'v3', 'vprod' ],
                 plain: `
-                    <p>Now the page asks the servers. It downloads the main app file from development and from production, fingerprints it, and looks for <b>the signed release that lists exactly that fingerprint</b>.</p>
-                    <p>If no signed release contains it, the server is running code that APE Space's build system never signed, and the check fails right there.</p>
-                    <p>The animation shows both servers on the same release, as after a promotion. <b>Today (16 November 2026)</b> the current production server still runs an earlier version of the app that isn't one of the signed releases and doesn't have these protections, so the verification page reports it as not verified. Its replacement, conference2.apespace.getape.net, already runs the same release as development, and becomes production after testing (planned by 29 November 2026).</p>`,
+                    <p>Now the page asks the production server. It downloads the main app file, fingerprints it, and looks for <b>the signed release that lists exactly that fingerprint</b>.</p>
+                    <p>If no signed release contains it, the server is running code that APE Space's build system never signed, and the check fails right there.</p>`,
                 hood: `
                     <p><code>checkEnvironment()</code>: <code>sha256(GET /libs/app.bundle.min.js)</code>, then <code>loader.find('/libs/app.bundle.min.js', hash)</code> over the verified releases.</p>`,
                 flows: [
-                    { e: 'vdev-v3', label: 'app.bundle.min.js', k: 'file', at: 0, dur: 1200 },
                     { e: 'vprod-v3', label: 'app.bundle.min.js', k: 'file', at: 200, dur: 1300 }
                 ],
                 inner: {
-                    v3: [ [ '', 0 ], [ 'Development → <b>0637578c…</b> · Production → <b>0637578c…</b>', 1600 ] ]
+                    v3: [ [ '', 0 ], [ 'Production → <b>31aa47de…</b>', 1600 ] ]
                 },
                 state: { v3: [ 'ok', 1600 ] }
             },
             {
                 scene: 'verify',
                 title: 'Compare every file',
-                focus: [ 'v4', 'vdev', 'vprod' ],
+                focus: [ 'v4', 'vprod' ],
                 plain: `
-                    <p>The page then downloads <b>every</b> script, stylesheet, data file, WebAssembly module and page of that release from each server, fingerprints each one, and compares it with the signed manifest.</p>
-                    <p>It skips images, fonts and sounds, and two settings files that each server writes for its own setup (<code>config.js</code> and <code>interface_config.js</code>). The meeting page reads those as <b>data only</b>, so they can't run code in it (chapter 11).</p>`,
+                    <p>The page then downloads <b>every</b> script, stylesheet, data file, WebAssembly module and page of that release from production, fingerprints each one, and compares it with the signed manifest.</p>
+                    <p>It skips images, fonts and sounds, and two settings files that the server writes for its own setup (<code>config.js</code> and <code>interface_config.js</code>). The meeting page reads those as <b>data only</b>, so they can't run code in it (chapter 11).</p>`,
                 hood: `
                     <ul>
                         <li>Compared: <code>/\\.(css|js|json|mjs|svg|wasm)$/</code>, plus <code>/index.html</code> and <code>/static/*.html</code> for releases with static pages (marker <code>/static/load-config.js</code>), plus all six encryption files.</li>
                         <li>Downloads use <code>cache: 'no-store'</code>, six at a time.</li>
                         <li>A file the browser isn't allowed to read (no CORS header) is reported as “not checkable”, never as a match. The CLI covers those.</li>
-                        <li>Check of development on 15 November 2026: 323 of 323 compared files identical.</li>
+                        <li>Check of production on 23 December 2026: 323 of 323 compared files identical.</li>
                     </ul>`,
                 flows: [
-                    { e: 'vdev-v4', label: 'file', k: 'file', at: 0, dur: 900 },
                     { e: 'vprod-v4', label: 'file', k: 'file', at: 150, dur: 900 },
-                    { e: 'vdev-v4', label: 'file', k: 'file', at: 500, dur: 900 },
                     { e: 'vprod-v4', label: 'file', k: 'file', at: 650, dur: 900 },
-                    { e: 'vdev-v4', label: 'file', k: 'file', at: 1000, dur: 900 },
                     { e: 'vprod-v4', label: 'file', k: 'file', at: 1150, dur: 900 },
-                    { e: 'vdev-v4', label: 'file', k: 'file', at: 1500, dur: 900 },
                     { e: 'vprod-v4', label: 'file', k: 'file', at: 1650, dur: 900 }
                 ],
-                inner: { v4: [ [ 'Comparing…', 0 ], [ '<b>323 / 323</b> identical on each server', 2600 ] ] },
+                inner: { v4: [ [ 'Comparing…', 0 ], [ '<b>323 / 323</b> identical', 2600 ] ] },
                 state: { v4: [ 'ok', 2600 ] }
             },
             {
@@ -305,14 +298,14 @@ window.WT = window.WT || {};
                 hood: `
                     <table>
                         <tr><th>Served as</th><th>SHA-256</th></tr>
-                        <tr><td><code>/libs/lib-jitsi-meet.min.js</code></td><td><code>686d5d759c1a7173…</code></td></tr>
-                        <tr><td><code>/libs/lib-jitsi-meet.e2ee-worker.js</code></td><td><code>61ae549c1f20e0ff…</code></td></tr>
+                        <tr><td><code>/libs/lib-jitsi-meet.min.js</code></td><td><code>03d1a04e5712ec9e…</code></td></tr>
+                        <tr><td><code>/libs/lib-jitsi-meet.e2ee-worker.js</code></td><td><code>1ead0b867f2c285b…</code></td></tr>
                         <tr><td><code>/libs/lib-jitsi-meet.e2ee-vault.html</code></td><td><code>e5e9a55757ff0c2f…</code></td></tr>
-                        <tr><td><code>/libs/lib-jitsi-meet.e2ee-vault.js</code></td><td><code>3998dee7c80ca1a0…</code></td></tr>
+                        <tr><td><code>/libs/lib-jitsi-meet.e2ee-vault.js</code></td><td><code>2cb928bfbce0ff99…</code></td></tr>
                         <tr><td><code>/libs/olm.js</code></td><td><code>cf9a793bcbad9199…</code></td></tr>
                         <tr><td><code>/libs/olm.wasm</code></td><td><code>3fc8dbfe8f44d550…</code></td></tr>
                     </table>
-                    <p><code>cd e2ee-module && ./build.sh</code> (git + Docker) clones Jitsi's repository at v2118.0.0, applies the eight patches, builds in <code>node:20</code>, downloads <code>@matrix-org/olm</code> 3.2.15 from npm, and prints these six hashes.</p>`,
+                    <p><code>cd e2ee-module && ./build.sh</code> (git + Docker) clones Jitsi's repository at v2118.0.0, applies the ten patches, builds in <code>node:20</code>, downloads <code>@matrix-org/olm</code> 3.2.15 from npm, and prints these six hashes.</p>`,
                 flows: [
                     { e: 'upstream-rebuild', label: 'public source', k: 'file', at: 0, dur: 1000 },
                     { e: 'rebuild-encfp', label: 'same 6 fingerprints', k: 'ok', at: 1100, dur: 1000 },
@@ -326,17 +319,17 @@ window.WT = window.WT || {};
                 title: 'The verdict',
                 focus: [ 'youz' ],
                 plain: `
-                    <p>If everything matches, the page shows <b>“${ver}”</b>. Until the new production server takes over (planned by 29 November 2026), it reports development and the new production server as verified, and the current production server as not running a signed release.</p>
-                    <p><b>What that proves:</b> each server delivered exactly the files of a release that APE Space's build system signed and publicly logged, both delivered the same one, and the encryption code is the publicly rebuildable code.</p>
-                    <p><b>What it doesn't:</b> it checks what the servers sent <i>to you</i>, <i>when you checked</i>. To cover every meeting you join, including code that might be served to you alone, there is the browser extension (next chapter).</p>`,
+                    <p>If everything matches, the page shows <b>“${ver}”</b>.</p>
+                    <p><b>What that proves:</b> production delivered exactly the files of a release that APE Space's build system signed and publicly logged, and the encryption code is the publicly rebuildable code.</p>
+                    <p><b>What it doesn't:</b> it checks what the server sent <i>to you</i>, <i>when you checked</i>. To cover every meeting you join, including code that might be served to you alone, there is the browser extension (next chapter).</p>`,
                 hood: `
-                    <p>Verdict logic (<code>checkAll</code>): every environment must have <code>release.signed</code>, zero mismatches and all encryption files correct (<code>allVerified</code>), and all must share one release ID (<code>sameRelease</code>). The app itself is closed source: the check proves it is the same signed code everywhere, not what that code does. That's covered by the Inspector and an independent audit.</p>`,
+                    <p>Verdict logic (<code>checkAll</code>): production must have <code>release.signed</code>, zero mismatches and all encryption files correct (<code>allVerified</code>). The app itself is closed source: the check proves production runs the signed release, not what that code does. That's covered by the Inspector and an independent audit.</p>`,
                 state: { v1: 'ok', v2: 'ok', v3: 'ok', v4: 'ok', v5: 'ok', vres: 'ok' },
                 labels: { vres: { label: 'Result', icon: '✅' } },
                 inner: {
                     vres: `<b style="color:var(--ok)">${ver}</b>`,
-                    v1: '<code>11 releases · manifests ✓</code>', v2: '✓ signature · ✓ certificate · ✓ signer · ✓ public log',
-                    v3: 'Development → <b>0637578c…</b> · Production → <b>0637578c…</b>', v4: '<b>323 / 323</b> identical on each server', v5: '6 / 6 equal to the public rebuild ✓'
+                    v1: '<code>every release · manifests ✓</code>', v2: '✓ signature · ✓ certificate · ✓ signer · ✓ public log',
+                    v3: 'Production → <b>31aa47de…</b>', v4: '<b>323 / 323</b> identical', v5: '6 / 6 equal to the public rebuild ✓'
                 }
             }
         ]
@@ -402,7 +395,7 @@ window.WT = window.WT || {};
                     { e: 'bg-gcfg', rev: true, label: 'trust anchors', k: 'file', at: 300, dur: 900 },
                     { e: 'bg-badge', label: '✓ all match', k: 'ok', at: 2600, dur: 700 }
                 ],
-                inner: { badge: [ [ '<b>…</b> checking', 0 ], [ '<b style="color:var(--ok);font-size:18px">✓</b> every file matches release 0637578c…', 3300 ] ] },
+                inner: { badge: [ [ '<b>…</b> checking', 0 ], [ '<b style="color:var(--ok);font-size:18px">✓</b> every file matches release 31aa47de…', 3300 ] ] },
                 labels: { badge: { sub: '' } },
                 state: { badge: [ 'ok', 3300 ] }
             },
@@ -513,9 +506,9 @@ window.WT = window.WT || {};
                 plain: `
                     <p>Here is the whole argument in one picture. Each arrow is a <b>fingerprint comparison anyone can repeat</b>:</p>
                     <ol>
-                        <li>Jitsi's public source, plus APE Space's eight public patches, plus Olm from npm, rebuilt by <b>anyone</b> with <code>build.sh</code>, gives <b>six fingerprints</b>.</li>
+                        <li>Jitsi's public source, plus APE Space's ten public patches, plus Olm from npm, rebuilt by <b>anyone</b> with <code>build.sh</code>, gives <b>six fingerprints</b>.</li>
                         <li>Those equal the fingerprints in the public <b>config.json</b>, and the ones in the <b>signed release</b>.</li>
-                        <li>The signed release equals what <b>development and production serve</b> (verification page).</li>
+                        <li>The signed release equals what <b>production serves</b> (verification page).</li>
                         <li>It equals what <b>your meeting actually loaded</b> (extension, every meeting).</li>
                     </ol>
                     <p>So the encryption code running in your browser is, byte for byte, code you can read and rebuild yourself.</p>`,
@@ -592,11 +585,10 @@ window.WT = window.WT || {};
                     </ul>
                     <p><b>What's not covered, stated plainly:</b></p>
                     <ul>
-                        <li>Chat and private messages, polls, reactions, shared files, names, who joins and the meeting name are <b>not</b> end-to-end encrypted.</li>
+                        <li>Shared files, floating reactions, lobby chat, names, who joins and the meeting name are <b>not</b> end-to-end encrypted. Chat, private messages, reactions to messages and polls are, while E2EE is on; the server still sees who sent them and when.</li>
                         <li>The servers can still see who is speaking and when, and how much the video changes, from the size and timing of the encrypted traffic.</li>
                         <li>The app doesn't remember people's keys between meetings, so compare the safety number or emoji in every sensitive meeting.</li>
                         <li>Someone who records a meeting's traffic today might decrypt it with a large quantum computer in the future.</li>
-                        <li>The current production server doesn't run this release yet; its replacement, conference2, does (see chapter 8).</li>
                         <li>Encryption can't protect against malware on a participant's device, or a participant who records the meeting.</li>
                         <li>The mobile apps run this same meeting page inside the app. The app shell around it is outside these web checks.</li>
                         <li>The checks rely on GitHub and Sigstore working as designed. Both are public, widely used, and Sigstore's log can be audited by anyone.</li>

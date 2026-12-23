@@ -1,10 +1,10 @@
 # The 2023 analysis of Jitsi Meet, assessed against APE Space
 
-_Status: approved by APE Space · 15 November 2026_
+_Status: approved by APE Space · 15 November 2026. Updated on 23 December 2026 for encrypted chat and polls (§4.3, §4.4)._
 
 **The analysis.** Robertas Maleckas, Kenneth G. Paterson and Martin R. Albrecht, "Practically-exploitable Vulnerabilities in the Jitsi Video Conferencing System", [IACR ePrint 2023/1118](https://eprint.iacr.org/2023/1118) (July 2023). It grew out of Maleckas's 2022 ETH Zürich master's thesis. The authors studied jitsi-meet 2.0.6865 with lib-jitsi-meet `4baeb98964c6` (early 2022). They reported six issues to Jitsi on 9 August 2022.
 
-**The APE Space version assessed.** The web app is a fork of 2025–2026 jitsi-meet. The encryption library is lib-jitsi-meet v2118.0.0 plus the eight public patches in [`e2ee-module/`](../e2ee-module). The test scripts named below are in [`e2ee-attacks/`](../e2ee-attacks).
+**The APE Space version assessed.** The web app is a fork of 2025–2026 jitsi-meet. The encryption library is lib-jitsi-meet v2118.0.0 plus the ten public patches in [`e2ee-module/`](../e2ee-module). The test scripts named below are in [`e2ee-attacks/`](../e2ee-attacks).
 
 **Result.** Four of the six issues are fixed in APE Space. Each is fixed by Jitsi's own fix, by an APE Space change, or by both, and each has a test.
 - §4.3 (what end-to-end encryption covers) is unchanged and disclosed.
@@ -16,8 +16,8 @@ _Status: approved by APE Space · 15 November 2026_
 |---|---|---|---|
 | 4.1 | A malicious server sits in the middle of the Olm key exchange | Partly (emoji check, `751b3630`, 2022). The rest only in `4a958bc1` (2026). | Fixed: `4a958bc1` applied, hidden key recipients refused, group safety number. Detection depends on participants comparing. |
 | 4.2 | Frames that fail to decrypt are played (fail open) | Yes, `c29de010` (2022) | Fixed. Stricter than upstream: only frames with no data skip decryption. |
-| 4.3 | Chat, polls, names and avatars aren't end-to-end encrypted | Documentation only | Unchanged, disclosed (checklist ENC-01, ENC-02) |
-| 4.4 | Poll author and votes can be faked | Yes (jitsi-meet stable-8044, 2022) | Fixed: identities come from the server. The server itself can still alter polls (§4.3). |
+| 4.3 | Chat, polls, names and avatars aren't end-to-end encrypted | Documentation only | Chat, private messages, reactions to messages and polls are now end-to-end encrypted (`e2ee-chat.patch`). Names and avatars aren't, disclosed (checklist ENC-01, ENC-02) |
+| 4.4 | Poll author and votes can be faked | Yes (jitsi-meet stable-8044, 2022) | Fixed: identities come from the server. With E2EE on, polls and votes are encrypted and signed, so the server can't alter them either. With E2EE off, it can. |
 | 4.5 | Fake "E2EE on/off" signals | Partly (GHSA-8f5r-2qpr-4g34, 2022) | Fixed further: only a moderator's "off" is followed, always with a warning, and clients that can't encrypt leave |
 | 4.6 | Peer-to-peer mode: the server can sit in the middle | Documentation only | Doesn't arise: encrypted meetings never run peer to peer |
 
@@ -67,7 +67,7 @@ _Status: approved by APE Space · 15 November 2026_
 
 **Upstream.** Jitsi documents it: E2EE "doesn't cover chat, polls, etc."
 
-**APE Space.** The same: audio, video and screen sharing are end-to-end encrypted, and nothing else is. This is a product decision. APE Space's customer explainer states it, and it is listed under checklist ENC-01 and ENC-02. File sharing also goes through APE Space's file service unencrypted.
+**APE Space.** Goes further: while E2EE is on, chat, private messages, reactions to messages and polls are end-to-end encrypted too, in the key vault (`e2ee-chat.patch`). Display names, avatars, floating reactions, lobby chat and meeting details aren't, and shared files go through APE Space's file service without end-to-end encryption. APE Space's customer explainer states these limits (checklist ENC-01 and ENC-02).
 
 ### 4.4 Poll manipulation
 
@@ -75,7 +75,7 @@ _Status: approved by APE Space · 15 November 2026_
 
 **Upstream.** Fixed in jitsi-meet stable-8044, November 2022 (GHSA-rj5g-9fmh-p5fj).
 
-**APE Space.** The fork is based on a much later jitsi-meet. Polls are handled by the server's polls component, and the sender of a poll or vote is the identity the server assigns, not a field a client writes. The server itself can still alter polls, because they aren't end-to-end encrypted (§4.3).
+**APE Space.** The fork is based on a much later jitsi-meet. Polls are handled by the server's polls component, and the sender of a poll or vote is the identity the server assigns, not a field a client writes. With E2EE on, polls and votes are also encrypted and signed with the sender's identity key (§4.3), so the server can't read, alter or fake them. With E2EE off, the server can still alter them.
 
 ### 4.5 Fake E2EE signals
 

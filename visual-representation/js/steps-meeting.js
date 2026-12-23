@@ -105,7 +105,7 @@ WT.chapters = [];
                     </ul>`,
                 hood: `
                     <ul>
-                        <li>lib-jitsi-meet is upstream <b>v2118.0.0</b> plus eight public patches: <code>olm-key-auth.patch</code> (Jitsi's own fix 4a958bc1), <code>hidden-key-recipients.patch</code>, <code>group-safety-number.patch</code>, <code>e2ee-key-vault.patch</code>, <code>newcomer-key-ratchet.patch</code>, <code>dtx-empty-frames.patch</code> (Jitsi's own fix 8b4d9371), <code>frame-counter-replay.patch</code> and <code>vp8-on-reenable.patch</code>.</li>
+                        <li>lib-jitsi-meet is upstream <b>v2118.0.0</b> plus ten public patches: <code>olm-key-auth.patch</code> (Jitsi's own fix 4a958bc1), <code>hidden-key-recipients.patch</code>, <code>group-safety-number.patch</code>, <code>e2ee-key-vault.patch</code>, <code>newcomer-key-ratchet.patch</code>, <code>dtx-empty-frames.patch</code> (Jitsi's own fix 8b4d9371), <code>frame-counter-replay.patch</code>, <code>vp8-on-reenable.patch</code>, <code>e2ee-switch-transition.patch</code> and <code>e2ee-chat.patch</code>.</li>
                         <li>The vault is <code>/libs/lib-jitsi-meet.e2ee-vault.html</code>, loaded in an <code>&lt;iframe sandbox="allow-scripts"&gt;</code>. The sandbox gives it an <i>opaque origin</i>, so the page cannot read its memory or DOM. It runs Olm (<code>@matrix-org/olm</code> 3.2.15) with the WebAssembly built into its script, and its own policy allows no network connections.</li>
                         <li>The worker is <code>/libs/lib-jitsi-meet.e2ee-worker.js</code>, attached to each sender and receiver through WebRTC encoded transforms (<code>RTCRtpScriptTransform</code>, or Chrome's encoded insertable streams).</li>
                     </ul>`,
@@ -203,7 +203,7 @@ WT.chapters = [];
                     <ul>
                         <li>XMPP over WebSocket. Dev passes the token in the WebSocket URL query, so test tools never log full WebSocket URLs.</li>
                         <li>Presence carries the display name, client features (including <code>E2EE</code> support), and properties such as <code>e2ee.enabled</code>, <code>e2ee.idKey.ed25519</code> and <code>e2ee.idKey.curve25519</code>.</li>
-                        <li>Prosody always sees names, join and leave times, the room name and text chat. Those are <b>not</b> end-to-end encrypted, which is one of the stated limits.</li>
+                        <li>Prosody always sees names, join and leave times and the room name. Those are <b>not</b> end-to-end encrypted, which is one of the stated limits. It can read text chat only while E2EE is off.</li>
                     </ul>`,
                 flows: [
                     { e: 'h_lib-prosody', label: 'join + token', k: 'sig', at: 0, dur: 1100 },
@@ -307,7 +307,7 @@ WT.chapters = [];
                     </table>
                     <p>End-to-end encryption adds a <b>second lock</b> that is made and opened only in the participants' browsers. The bridge still forwards the media, but it can no longer read it.</p>`,
                 hood: `
-                    <p>With E2EE on, names, presence, chat and the room name still pass through Prosody unencrypted end to end. The promise covers <b>audio, video and screen sharing</b>. The explainer's limits table says this explicitly.</p>`,
+                    <p>With E2EE on, names, presence and the room name still pass through Prosody without end-to-end encryption. The promise covers <b>audio, video, screen sharing, chat, reactions to messages and polls</b>, not shared files, floating reactions or lobby chat. The explainer's limits table says this explicitly.</p>`,
                 flows: [ ...media('h', false), ...media('g', false, 900) ],
                 state: { jvb: 'warn', prosody: 'warn' },
                 chips: { prosody: [ [ 'names · chat · who joins', 'warn' ] ], jvb: [ [ 'readable media', 'plain' ] ] },

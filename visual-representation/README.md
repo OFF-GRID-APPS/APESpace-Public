@@ -42,4 +42,4 @@ From a copy of this repository: open `index.html` in a browser (double-click it)
 
 Each step is a plain object: `title`, `plain` and `hood` (HTML text), `focus` (components to highlight), `flows` (moving messages: edge, label, kind, start time and duration in ms), and optional `state`, `chips`, `inner`, `labels` and `notes`. The comment at the top of `steps-meeting.js` lists every field.
 
-Fingerprints, release IDs, emoji and safety numbers shown are real values from the November 2026 development builds and attack-kit runs. Update them when releases change.
+Fingerprints, release IDs, emoji and safety numbers shown are real values: the release and encryption fingerprints from the release production ran on 23 December 2026, the attack results from the November 2026 runs. Update them when releases change.

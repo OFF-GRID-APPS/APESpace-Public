@@ -1,6 +1,6 @@
 # How APESpace proves its meetings are end-to-end encrypted
 
-16 November 2026
+23 December 2026
 
 ## In short
 
@@ -13,7 +13,7 @@ That promise rests on two conditions, and we state them up front:
 
 We make four promises:
 
-1. **Your meeting is encrypted end to end.** Audio and video are locked on your device and unlocked only on the other participants' devices.
+1. **Your meeting is encrypted end to end.** Audio, video, chat and polls are locked on your device and unlocked only on the other participants' devices.
 2. **Only participants can unlock it.** The keys are created on participants' devices and never sent to our servers.
 3. **An attempt to intercept the keys can't go unnoticed.** Keys are exchanged over signed, private channels between participants. An attempt to sit in the middle makes the safety number or the emoji differ, as long as participants compare them.
 4. **We, the operator, can't access your media.** Our servers only pass along scrambled data they can't read.
@@ -27,7 +27,7 @@ We back these promises with three proofs anyone can check:
 ```mermaid
 flowchart LR
     code["Encryption code<br/>Jitsi open source plus our public changes"] --> build["Build system<br/>same source gives identical files"]
-    build --> servers["Our servers<br/>development and production"]
+    build --> servers["Our production servers"]
     servers --> browser["Your browser<br/>runs the app and holds the keys"]
     p1["Proof 1: rebuild<br/>anyone rebuilds it, same fingerprint"] -. checks .-> code
     build -- signs --> p2["Proof 2: signed record<br/>in a public log nobody can edit"]
@@ -49,11 +49,12 @@ All APESpace meetings are encrypted on the way to and from our servers. With end
 | What the server handles | Readable media it forwards | Scrambled media it forwards but can't read |
 | AI recorder | Available | Blocked, because it would send readable audio to a server |
 | Server recording, live streaming, transcription | Available where enabled | Blocked, and stopped if encryption is turned on |
+| Chat, private messages, reactions to messages and polls | The server can read them | Participants only |
 | Local recording in your own browser | Available | Available (it never leaves your device) |
 
 **How to turn it on:** the host opens **Security options** (the shield icon) and switches on **End-to-End Encryption**. While encryption is starting, your camera and microphone are paused and the button shows "Enabling end-to-end encryption…". Nothing is sent until encryption is ready. If it can't start within 30 seconds, media stays paused rather than being sent unencrypted.
 
-When it is on, a green lock label appears in the meeting. Everyone needs a browser that supports encrypted media streams: a recent Chrome or Edge, or the APESpace app. We are still confirming Firefox and Safari. A browser or app that can't encrypt leaves an encrypted meeting as soon as it joins, and says why, so its audio and video never reach our servers unencrypted. APESpace has no phone dial-in.
+When it is on, a green lock label appears in the meeting. Everyone needs a browser that supports encrypted media streams: a recent Chrome or Edge, or the APESpace app. We are still confirming Firefox and Safari. A browser or app that can't encrypt leaves an encrypted meeting as soon as it joins, and says why, so its audio and video never reach our servers unencrypted. End-to-end encryption can't be turned on while someone has joined by phone, because phone audio can't be encrypted.
 
 Only the host can switch encryption off. If the host does, everyone sees a warning that stays on screen until they close it.
 
@@ -68,6 +69,8 @@ The keys that lock your audio and video are made on your device and travel only 
    - **When someone joins,** every participant moves its key one step forward with a one-way function before the newcomer gets it. A newcomer therefore can't unlock anything said before they joined.
    - **When someone leaves,** the remaining participants switch to new keys about five seconds later, so a person who has left can't listen in afterwards.
 5. **Old or repeated media is rejected.** Each piece of encrypted media carries a counter. A participant's app plays each piece only once, so a server can't replay earlier audio or video.
+
+**Chat uses the same keys.** While encryption is on, messages to everyone are locked with a key made from the sender's media key, and signed by the sender, so nobody else can write in their name. Private messages go through the private channel between the two people. Someone who joins later can't read earlier messages or polls. The server still sees who sent a message, to whom, when, and roughly how long it is.
 
 **The safety number.** Everyone in the meeting can confirm at once that nobody is sitting in the middle. The host chooses **Compare safety number** in Security options, and every participant sees the same 12-digit number. Read it aloud: if everyone has the same number, the encryption between all of you is genuine. If someone is in the middle, the numbers differ.
 
@@ -92,13 +95,13 @@ There is one catch, and it is the reason for the rest of this document. The meet
 
 ## Proof 1: the encryption code is public, and you can rebuild it
 
-The part of APESpace that encrypts your meeting is Jitsi's open-source library, lib-jitsi-meet, with eight public changes. Two come from Jitsi itself. Six are ours: hidden participants get no keys, the safety number, a protected key store in your browser, newcomers can't read earlier media, replays are rejected, and encrypted video always uses one format. Anyone can rebuild the library with these changes and get exactly the files our servers deliver.
+The part of APESpace that encrypts your meeting is Jitsi's open-source library, lib-jitsi-meet, with ten public changes. Two come from Jitsi itself. Eight are ours: hidden participants get no keys, the safety number, a protected key store in your browser, newcomers can't read earlier media, replays are rejected, encrypted video always uses one format, switching encryption off causes no noise, and chat and polls are encrypted too. Anyone can rebuild the library with these changes and get exactly the files our servers deliver.
 
 |  |  |
 | --- | --- |
 | File your browser loads | `/libs/lib-jitsi-meet.min.js` |
-| Its fingerprint (SHA-256) | `686d5d759c1a7173736de95cf83fd61ca9fc2abcaedd39ba36e1bd8c8ee0a20c` (its worker, key store and Olm files have published fingerprints too) |
-| Source | [jitsi/lib-jitsi-meet](https://github.com/jitsi/lib-jitsi-meet) version 2118.0.0, plus the eight public changes in [e2ee-module](https://github.com/OFF-GRID-APPS/APESpace-Public/tree/main/e2ee-module) |
+| Its fingerprint (SHA-256) | `03d1a04e5712ec9e704637c51f675bfe1b25e29cc067c7f52dec9e0367452660` (its worker, key store and Olm files have published fingerprints too) |
+| Source | [jitsi/lib-jitsi-meet](https://github.com/jitsi/lib-jitsi-meet) version 2118.0.0, plus the ten public changes in [e2ee-module](https://github.com/OFF-GRID-APPS/APESpace-Public/tree/main/e2ee-module) |
 | Rebuild instructions | [e2ee-module](https://github.com/OFF-GRID-APPS/APESpace-Public/tree/main/e2ee-module) in our public transparency repository |
 
 A fingerprint is a short code calculated from a file's contents. Change a single byte and the fingerprint changes completely. If your rebuilt file has the same fingerprint as the one we deliver, the two files are identical.
@@ -121,19 +124,17 @@ You can check a record with Sigstore's own `cosign` tool, without trusting our p
 
 ## Proof 3: the verification page checks what our servers actually deliver
 
-Our [verification page](https://off-grid-apps.github.io/APESpace-Public/) downloads the app straight from our servers and checks it against the signed release, in your own browser. Press **Verify now**. The page checks both our development and production environments, and for each one it:
+Our [verification page](https://off-grid-apps.github.io/APESpace-Public/) downloads the app straight from our servers and checks it against the signed release, in your own browser. Press **Verify now**. The page checks our production environment, https://conference.apespace.getape.net. It:
 
-1. Downloads every script, stylesheet and data file of the app from that server.
+1. Downloads every script, stylesheet and data file of the app from the server.
 2. Calculates each file's fingerprint in your browser.
 3. Finds the release those files belong to and confirms the Sigstore signature, the build-system identity and the public log entry. All of this is done in your browser, not on our servers.
 4. Compares every file's fingerprint with the signed record.
 5. Checks that the encryption library matches the publicly rebuildable fingerprint from Proof 1.
 
-If everything matches, the page shows **"Verified: development and production run the same signed release"**.
+If everything matches, the page shows **"Verified: production runs a signed release"**.
 
-**Current state, 16 November 2026.** Development runs the latest signed release: all 323 files identical, and the encryption library matches the public rebuild. Our new production server, conference2.apespace.getape.net, runs the same signed release, with the same result, and replaces the current production server after testing. The current production server, conference.apespace.getape.net, doesn't run it yet. It still runs an earlier version of the app, which isn't one of the signed releases and doesn't have the protections described in this document, so the page reports it as not verified. We plan to complete the switch by 29 November 2026. We publish this rather than hide it: the page shows the state at the moment you check.
-
-Why development matters: you can test the encryption on our development environment as thoroughly as you like, for example with the extension's Inspector below. Once the page shows that production serves byte-for-byte the same code, what you tested is what runs in production.
+**Current state, 23 December 2026.** Production runs a signed release: all 323 files checked are identical to it, and the encryption code matches the public rebuild. The page shows the state at the moment you check.
 
 The page itself is a plain static page with no backend. Its code is in the same public repository. If you prefer the command line, run `node verify/cli.mjs` from a copy of the repository for the same check.
 
@@ -172,10 +173,11 @@ We would rather be precise than impressive. These are the limits.
 | Topic | What is proven | What is not covered |
 | --- | --- | --- |
 | Audio, video and screen sharing | Encrypted end to end when the setting is on |  |
-| Chat, polls, reactions, shared files, names and meeting details |  | Not end-to-end encrypted. The server sees chat and private messages, polls, reactions, shared files, display names, who joins and when, and the meeting name. |
+| Chat, private messages, reactions to messages, and polls | Encrypted end to end when the setting is on | The server sees who sent something, to whom, when, and its approximate size. When the setting is off, the server can read them. |
+| Shared files, floating reactions, lobby chat, names and meeting details |  | Not end-to-end encrypted. The server sees shared files, the reactions that float up the screen, chat with people waiting in the lobby, display names, who joins and when, and the meeting name. |
 | Patterns in the traffic | The servers can't hear what is said or see what is shown | The servers can see who is speaking and when, and how much the video changes, from the size and timing of the encrypted traffic |
 | Encryption library | Public, rebuildable, byte-for-byte identical to what we serve |  |
-| Rest of the APESpace app | Every environment runs the same signed, logged code | Its source isn't public, so you can check that it doesn't leak keys (Inspector), but you can't read it |
+| Rest of the APESpace app | Production runs signed, logged code | Its source isn't public, so you can check that it doesn't leak keys (Inspector), but you can't read it |
 | Meeting page and settings files | The meeting page is a static, signed file, checked with the rest | Two settings files are generated by each server for its own setup, so they aren't compared. The settings that decide how encryption works are fixed in the release and can't be changed by them. |
 | Code sent to one person | The extension checks the meeting you are in, file by file | Without the extension, you can't tell if a dishonest operator sent altered code to you alone. For sensitive meetings, use the extension. |
 | Timing | What the servers delivered when you checked | Other times. The extension checks every meeting you join. |
@@ -196,7 +198,7 @@ The checks also rely on GitHub and Sigstore working as designed. Both are widely
 
 **Couldn't APESpace just publish fake records?** Records can only be signed by our build workflow, and every signature is permanently entered in Sigstore's public log. A fake or replaced release would either fail the check or leave a permanent public trace.
 
-**Why not publish the whole app's source?** Most of the app is our product. The part that does the encryption is fully public. For the rest, we prove it is the same signed code everywhere, and the Inspector lets you watch that the keys never leave your browser.
+**Why not publish the whole app's source?** Most of the app is our product. The part that does the encryption is fully public. For the rest, we prove that production runs exactly the signed, logged release, and the Inspector lets you watch that the keys never leave your browser.
 
 **How long does APESpace keep meeting details?** Meeting details and participants' email addresses are deleted within about a day of a meeting's access ending, and disappear from our database backups within 7 days after that. Server logs, with display names and IP addresses, are kept for at most 3 days. We never have the audio or video of an encrypted meeting.
 
