@@ -1,6 +1,5 @@
 // Checks that each environment serves exactly a release signed by the official
-// build, and whether they all serve the same one. Runs in the browser (index.html)
-// and in Node (cli.mjs).
+// build. Runs in the browser (index.html) and in Node (cli.mjs).
 //
 // 1. Read the published releases from this repository and verify their signed
 //    build records (extension/lib).
@@ -100,7 +99,6 @@ export async function checkAll(config, progress = () => {}) {
 
     return {
         results,
-        allVerified: results.every(ok),
-        sameRelease: results.every(ok) && new Set(results.map(r => r.release.id)).size === 1
+        allVerified: results.every(ok)
     };
 }

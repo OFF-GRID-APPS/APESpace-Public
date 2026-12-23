@@ -1,16 +1,8 @@
 {
   "environments": [
     {
-      "name": "Development",
-      "origin": "https://conference.dev.apespace.apept.net"
-    },
-    {
       "name": "Production",
       "origin": "https://conference.apespace.getape.net"
-    },
-    {
-      "name": "Production (new)",
-      "origin": "https://conference2.apespace.getape.net"
     }
   ],
   "repository": "OFF-GRID-APPS/APESpace-Public",
