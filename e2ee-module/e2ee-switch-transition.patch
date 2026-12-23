@@ -1,0 +1,378 @@
+diff --git a/modules/e2ee/Context.spec.ts b/modules/e2ee/Context.spec.ts
+index f7a5fc44..ee82cee5 100644
+--- a/modules/e2ee/Context.spec.ts
++++ b/modules/e2ee/Context.spec.ts
+@@ -414,3 +414,153 @@ describe('E2EE Context: frame counter and replay protection', () => {
+         expect(await decode([ f[0] ])).toEqual(0);
+     });
+ });
++
++describe('E2EE Context: while E2EE is being switched on or off', () => {
++    const key = new Uint8Array(32).fill(9);
++    let sender;
++    let receiver;
++
++    // Encrypts one frame made by makeFrame.
++    async function encrypt(makeFrame = makeAudioFrame) {
++        let out;
++
++        await sender.encodeFunction(makeFrame(), { enqueue: f => {
++            out = f;
++        } });
++
++        return out;
++    }
++
++    // Decodes a frame and returns what the receiver let through, or undefined.
++    async function decode(frame) {
++        let out;
++
++        await receiver.decodeFunction(frame, { enqueue: f => {
++            out = f;
++        } });
++
++        return out;
++    }
++
++    beforeEach(async () => {
++        sender = new Context('sender');
++        sender.setEnabled(true);
++        await sender.setKey(key, 0);
++        receiver = new Context('receiver');
++        receiver.setEnabled(false);
++    });
++
++    it('a receiver with E2EE off passes frames through when no switch is in progress', async () => {
++        const frame = await encrypt();
++        const out = await decode(frame);
++
++        expect(out).toBe(frame);
++        expect(out.data.byteLength).toEqual(audioBytes.length + 30);
++    });
++
++    it('decrypts a frame that is still encrypted, if it holds the key', async () => {
++        await receiver.setKey(key, 0);
++        receiver.setTransition(Date.now() + 60000, false);
++
++        const audio = await decode(await encrypt());
++        const video = await decode(await encrypt(makeVideoFrame));
++
++        expect(Array.from(new Uint8Array(audio.data))).toEqual(audioBytes);
++        expect(Array.from(new Uint8Array(video.data))).toEqual(videoBytes);
++    });
++
++    it('drops a frame that is still encrypted, if it has no key', async () => {
++        receiver.setTransition(Date.now() + 60000, false);
++
++        expect(await decode(await encrypt())).toBeUndefined();
++        expect(await decode(await encrypt(makeVideoFrame))).toBeUndefined();
++    });
++
++    it('drops a frame that is still encrypted but doesn\'t decrypt', async () => {
++        await receiver.setKey(new Uint8Array(32).fill(1), 0);
++        receiver.setTransition(Date.now() + 60000, false);
++
++        expect(await decode(await encrypt())).toBeUndefined();
++    });
++
++    it('passes plain frames through during a switch', async () => {
++        await receiver.setKey(key, 0);
++        receiver.setTransition(Date.now() + 60000, false);
++
++        const audio = makeAudioFrame();
++        const video = makeVideoFrame();
++        const empty = makeEmptyAudioFrame();
++
++        expect(await decode(audio)).toBe(audio);
++        expect(await decode(video)).toBe(video);
++        expect(await decode(empty)).toBe(empty);
++    });
++
++    it('passes frames through again once the switch is over', async () => {
++        receiver.setTransition(Date.now() - 1, false);
++        const frame = await encrypt();
++
++        expect(await decode(frame)).toBe(frame);
++    });
++
++    // A plain frame whose last bytes happen to look like the trailer (IV length 12, key index 3).
++    const lookalike = (ssrc = 123) => {
++        const data = new Uint8Array(40).fill(5);
++
++        data[38] = 12;
++        data[39] = 3;
++
++        return { data: data.buffer,
++            type: undefined,
++            getMetadata: () => ({ synchronizationSource: ssrc }) };
++    };
++
++    it('switching off: once a stream sent a plain frame, passes the rest of it through', async () => {
++        receiver.setTransition(Date.now() + 60000, false);
++
++        expect(await decode(lookalike())).toBeUndefined();
++        expect(await decode(makeAudioFrame())).toBeDefined();
++
++        const later = lookalike();
++
++        expect(await decode(later)).toBe(later);
++
++        // Only that stream: another one still has to show a plain frame first.
++        expect(await decode(lookalike(999))).toBeUndefined();
++    });
++
++    it('switching off: an empty frame doesn\'t show that a stream is plain', async () => {
++        receiver.setTransition(Date.now() + 60000, false);
++
++        expect(await decode(makeEmptyAudioFrame())).toBeDefined();
++        expect(await decode(await encrypt())).toBeUndefined();
++    });
++
++    it('switching on: keeps dropping encrypted frames after plain ones', async () => {
++        receiver.setTransition(Date.now() + 60000, true);
++
++        expect(await decode(makeAudioFrame())).toBeDefined();
++        expect(await decode(await encrypt())).toBeUndefined();
++        expect(await decode(lookalike())).toBeUndefined();
++    });
++
++    it('a new switch forgets which streams were plain', async () => {
++        receiver.setTransition(Date.now() + 60000, false);
++        await decode(makeAudioFrame());
++        receiver.setTransition(Date.now() + 60000, false);
++
++        expect(await decode(lookalike())).toBeUndefined();
++    });
++
++    it('doesn\'t change a receiver with E2EE on: plain frames are still dropped', async () => {
++        receiver.setEnabled(true);
++        await receiver.setKey(key, 0);
++        receiver.setTransition(Date.now() + 60000, false);
++
++        const plain = new Uint8Array(40).fill(5);
++
++        expect(await decode({ ...makeAudioFrame(),
++            data: plain.buffer })).toBeUndefined();
++        expect(Array.from(new Uint8Array((await decode(await encrypt())).data))).toEqual(audioBytes);
++    });
++});
+diff --git a/modules/e2ee/Context.ts b/modules/e2ee/Context.ts
+index 3f2be428..18a4f57c 100644
+--- a/modules/e2ee/Context.ts
++++ b/modules/e2ee/Context.ts
+@@ -40,6 +40,15 @@ const REPLAY_WINDOW_SIZE = 1024;
+ // more than half a cycle (32767 frames) later can pass; senders on this version are protected fully.
+ const LEGACY_COUNTER_MODULUS = 0xFFFF;
+ 
++// The AES-GCM authentication tag appended to the ciphertext.
++const GCM_TAG_LENGTH = 16;
++
++// When E2EE is switched on or off, every participant switches at a different moment, so for a while some
++// send encrypted frames and others plain ones. For this long after a switch, a receiver whose E2EE is off
++// still recognises encrypted frames: it decrypts them if it holds the key and drops them otherwise, instead
++// of handing them to the decoder, which plays them as noise and garbled video.
++export const TRANSITION_GUARD_MS = 20 * 1000;
++
+ interface IReplayWindow {
+     highest: number; // the newest counter seen, on a continuous line (it can exceed 2^32)
+     legacy: boolean; // every counter so far was below 0xFFFF, as from a sender before this change
+@@ -77,6 +86,9 @@ export class Context {
+     private _replayWindows: Map<number, IReplayWindow>;
+     private _sharedKey: ArrayBuffer | boolean;
+     private _enabled: boolean;
++    private _transitionUntil: number;
++    private _transitionToEnabled: boolean;
++    private _plainStreams: Set<number>;
+ 
+     /**
+      * @param {Object} options
+@@ -90,6 +102,9 @@ export class Context {
+         this._replayWindows = new Map<number, IReplayWindow>();
+         this._sharedKey = sharedKey;
+         this._enabled = false;
++        this._transitionUntil = 0;
++        this._transitionToEnabled = false;
++        this._plainStreams = new Set<number>();
+     }
+ 
+ 
+@@ -316,6 +331,27 @@ export class Context {
+         this._cryptoKeyRing[this._currentKeyIndex] = keys;
+     }
+ 
++    /**
++     * Whether a frame carries this module's encryption trailer: an IV length byte of IV_LENGTH and a key
++     * index within the key ring, after at least a header, a tag and an IV. A plain frame can match by
++     * chance: about one VP8 frame in a hundred does, as their last bytes aren't uniformly distributed.
++     *
++     * @param {RTCEncodedVideoFrame|RTCEncodedAudioFrame} encodedFrame - The frame.
++     * @returns {boolean}
++     * @private
++     */
++    private _looksEncrypted(encodedFrame: IEncodedFrame): boolean {
++        const { byteLength } = encodedFrame.data;
++
++        if (byteLength < UNENCRYPTED_BYTES[encodedFrame.type] + GCM_TAG_LENGTH + IV_LENGTH + 2) {
++            return false;
++        }
++
++        const trailer = new Uint8Array(encodedFrame.data, byteLength - 2, 2);
++
++        return trailer[0] === IV_LENGTH && trailer[1] < KEYRING_SIZE;
++    }
++
+     /**
+      * Enables or disables the E2EE context. When disabled packets are passed through.
+      * @param {boolean} enabled True if E2EE is enabled, false otherwise.
+@@ -324,6 +360,20 @@ export class Context {
+         this._enabled = enabled;
+     }
+ 
++    /**
++     * Marks an E2EE switch on or off in progress until the given time (see {@link TRANSITION_GUARD_MS}).
++     * Until then, while this context is disabled, encrypted frames are decrypted or dropped, never passed
++     * through.
++     *
++     * @param {number} until - The end of the transition, as a {@code Date.now()} value.
++     * @param {boolean} toEnabled - Whether E2EE is being switched on (else off).
++     */
++    public setTransition(until: number, toEnabled: boolean): void {
++        this._transitionUntil = until;
++        this._transitionToEnabled = toEnabled;
++        this._plainStreams.clear();
++    }
++
+     /**
+      * Derives the different subkeys and starts using them for encryption or
+      * decryption.
+@@ -454,6 +504,33 @@ export class Context {
+      */
+     public async decodeFunction(encodedFrame: IEncodedFrame, controller: ITransformStreamDefaultController): Promise<void> {
+         if (!this._enabled) {
++            // Right after E2EE was switched on or off, the sender may not have switched yet: decrypt what
++            // is still encrypted, or drop it, but never let the decoder play it.
++            if (Date.now() < this._transitionUntil) {
++                const ssrc = encodedFrame.getMetadata().synchronizationSource;
++
++                if (!this._looksEncrypted(encodedFrame)) {
++                    // Every encrypted frame has the trailer, so a frame long enough to be encrypted
++                    // but without one is plain. When E2EE goes off, a sender only ever moves from encrypted to
++                    // plain, so the rest of its stream is plain too: pass it through even where its last
++                    // bytes happen to look like a trailer (about one VP8 frame in a hundred).
++                    if (!this._transitionToEnabled
++                            && encodedFrame.data.byteLength >= UNENCRYPTED_BYTES[encodedFrame.type]) {
++                        this._plainStreams.add(ssrc);
++                    }
++                } else if (this._transitionToEnabled || !this._plainStreams.has(ssrc)) {
++                    const keyIndex = new Uint8Array(encodedFrame.data)[encodedFrame.data.byteLength - 1];
++                    const decodedFrame = this._cryptoKeyRing[keyIndex]
++                        ? await this._decryptFrame(encodedFrame, keyIndex) : undefined;
++
++                    if (decodedFrame) {
++                        controller.enqueue(decodedFrame);
++                    }
++
++                    return;
++                }
++            }
++
+             return controller.enqueue(encodedFrame);
+         }
+ 
+diff --git a/modules/e2ee/E2EEContext.js b/modules/e2ee/E2EEContext.js
+index 5f431643..f51fa55f 100644
+--- a/modules/e2ee/E2EEContext.js
++++ b/modules/e2ee/E2EEContext.js
+@@ -162,6 +162,20 @@ export default class E2EEcontext {
+         });
+     }
+ 
++    /**
++     * Tells the worker that E2EE is being switched on or off, so that for a while its receivers decrypt or
++     * drop frames that are still encrypted instead of passing them through.
++     *
++     * @param {boolean} enabled - Whether E2EE is being switched on (else off).
++     * @returns {void}
++     */
++    startTransition(enabled) {
++        this._worker.postMessage({
++            enabled,
++            operation: 'startTransition'
++        });
++    }
++
+     /**
+      * Hands the worker the port on which the key vault sends it the media keys. From then on the worker takes
+      * keys only from that port, so they never pass through this page.
+diff --git a/modules/e2ee/KeyHandler.js b/modules/e2ee/KeyHandler.js
+index 5779a052..8493cbd7 100644
+--- a/modules/e2ee/KeyHandler.js
++++ b/modules/e2ee/KeyHandler.js
+@@ -80,6 +80,18 @@ export class KeyHandler extends Listenable {
+         // know to establish sessions with us when they see our presence update.
+         this.conference.setLocalParticipantProperty('e2ee.enabled', enabled);
+ 
++        // The participants switch at different moments: for a while, receive frames both encrypted and plain
++        // without passing encrypted ones to the decoder (Context.decodeFunction).
++        this.e2eeCtx.startTransition(enabled);
++
++        // Switching off: stop encrypting now. Tearing the keys down below waits for every participant to
++        // acknowledge our "no key" message, and one who already saw our presence and dropped its Olm session
++        // with us never does: that takes the full 5 second timeout, during which participants who already
++        // switched off would receive our encrypted frames.
++        if (!enabled) {
++            this.e2eeCtx.setEnabled(false);
++        }
++
+         this._setEnabled && await this._setEnabled(enabled);
+ 
+         // Restart media sessions every time E2EE is switched on, not only the first time: the new session
+diff --git a/modules/e2ee/Worker.ts b/modules/e2ee/Worker.ts
+index f08ebd5d..41ea642c 100644
+--- a/modules/e2ee/Worker.ts
++++ b/modules/e2ee/Worker.ts
+@@ -2,7 +2,7 @@
+ 
+ // Worker for E2EE/Insertable streams.
+ 
+-import { Context } from './Context';
++import { Context, TRANSITION_GUARD_MS } from './Context';
+ 
+ const contexts: Map<string, Context> = new Map(); // Map participant id => context
+ 
+@@ -10,6 +10,16 @@ let sharedContext: Optional<Context>;
+ 
+ let enabled = false;
+ 
++/**
++ * When the current E2EE switch on or off stops being treated as in progress (see TRANSITION_GUARD_MS).
++ */
++let transitionUntil = 0;
++
++/**
++ * Whether that switch turns E2EE on.
++ */
++let transitionToEnabled = false;
++
+ /**
+  * Retrieves the participant {@code Context}, creating it if necessary.
+  *
+@@ -25,6 +35,7 @@ function getParticipantContext(participantId: string): Context {
+         const context = new Context();
+ 
+         context.setEnabled(enabled);
++        context.setTransition(transitionUntil, transitionToEnabled);
+         contexts.set(participantId, context);
+     }
+ 
+@@ -167,6 +178,10 @@ onmessage = (event: MessageEvent<IWorkerMessageEvent>) => {
+     } else if (operation === 'setEnabled') {
+         enabled = event.data.enabled;
+         contexts.forEach(context => context.setEnabled(enabled));
++    } else if (operation === 'startTransition') {
++        transitionUntil = Date.now() + TRANSITION_GUARD_MS;
++        transitionToEnabled = Boolean(event.data.enabled);
++        contexts.forEach(context => context.setTransition(transitionUntil, transitionToEnabled));
+     } else if (!handleKeyOperation(event.data)) {
+         console.error('e2ee worker', operation);
+     }
